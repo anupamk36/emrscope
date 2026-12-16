@@ -2,15 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A pip-installable `emrscope` CLI that, given an EMR on EC2 step or an EMR Serverless job run, collects its config, logs and Spark event log, parses the event log into DuckDB, runs efficiency/failure rules, and prints a findings report.
+**Goal:** A pip-installable `emrscope` CLI and local dashboard that, given an EMR on EC2 step or an EMR Serverless job run, collects its config, logs and Spark event log, parses the event log into DuckDB, runs efficiency/failure rules, and shows a findings report in the terminal and in the UI (job browser → click an execution → its report).
 
 **Architecture:** Platform collectors (provisioned / serverless) normalise AWS data into one `Run` model and locate event logs (S3 first, persistent app UI fallback). A streaming parser loads event logs into a per-run, disk-backed DuckDB file. Rules are registered functions that query DuckDB + config + log matches and return `Finding`s. An orchestrator wires these together for the CLI.
 
-**Tech Stack:** Python ≥3.11, uv, boto3, duckdb, pyarrow, orjson, zstandard, lz4, typer, rich, pyyaml; tests: pytest, moto[s3].
+**Tech Stack:** Python ≥3.11, uv, boto3, duckdb, pyarrow, orjson, zstandard, lz4, typer, rich, pyyaml, fastapi, uvicorn; frontend React + TypeScript + Vite + Recharts (built into the wheel; Node needed only to build); tests: pytest, moto[s3], vitest.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-emrscope-design.md` (Phase 1 = "Auth + collect + parser + run model + rules + contention + CLI terminal report (single run, both platforms) + `doctor`").
 
-**Out of this phase (later plans):** cost & savings, score, results store/history/fleet, dashboard, AI. Phase 1 caches only parsed per-run DuckDB files.
+**Out of this phase (later plans):** cost & savings, score, history/fleet views, AI. Phase 1 keeps per-run results as `result.json` + `events.duckdb` in the local cache. The dashboard's job browser and per-execution report are in this phase (Tasks 16–17), pulled forward at the user's request.
 
 ## Global Constraints
 - Python `>=3.11`; package managed with `uv`; src layout `src/emrscope/`.
@@ -652,7 +652,82 @@ busy += (cur_e - cur_s) if cur_e else 0
 
 ---
 
-### Task 16: End-to-end verification against real runs
+### Task 16: Local results + FastAPI backend + `emrscope ui`
+
+User request (2026-12-16): clicking an execution in the UI shows its report. Pulled forward from Phase 3.
+
+**Files:** Create `src/emrscope/results.py`, `src/emrscope/api/__init__.py`, `src/emrscope/api/app.py`, `src/emrscope/api/charts.py`; Modify `src/emrscope/analyze.py` (save the result at the end), `src/emrscope/cli.py` (add `ui`), `pyproject.toml` (add `fastapi`, `uvicorn`; dev `httpx`); Test `tests/test_results.py`, `tests/test_api.py`.
+
+**Interfaces:**
+- Consumes: Task 14 `analyze`, `AnalysisResult`, `to_json`; Task 15 session/collector wiring; Task 4 `AuthError`.
+- Produces:
+  - `save_result(result: AnalysisResult, cache_dir: Path) -> Path`. Writes `cache_dir/result.json` (via `to_json`) and adds `analysed_at`.
+  - `load_result(run_key: str) -> dict | None`
+  - `list_results() -> list[dict]`. One summary per `~/.emrscope/cache/*/result.json`: `{run_key, ref, name, platform, state, analysed_at, counts: {critical, warning, info}}`.
+  - `chart_data(cache_dir: Path) -> dict` (charts.py). From `events.duckdb` if present, else `{}`. Keys:
+    - `stages`: list of `{stage_id, attempt, name, submit_ms, complete_ms, num_tasks}`
+    - `executor_timeline`: `[{t_ms, executors}]` step series
+    - `task_distribution`: for the 5 longest stages, `{stage_id, quantiles: {p0, p25, p50, p75, p95, p100} of run_ms, shuffle_read p50/p100}`
+    - `concurrency`: `[{t_ms, running_tasks}]` downsampled to ≤ 500 points
+  - FastAPI `create_app(cache_root: Path | None = None) -> FastAPI` with:
+    - `GET /api/profiles` → `{"profiles": boto3.Session().available_profiles, "default_region": …}`
+    - `GET /api/runs?profile=&region=&platform=all|provisioned|serverless&since=7d&name=` → `RunSummary` list (live AWS discovery) with `analysed: bool` and `counts` merged from `list_results()`
+    - `GET /api/results` → `list_results()`
+    - `GET /api/results/{run_key}` → `{"result": load_result(...), "charts": chart_data(...)}`, or 404
+    - `POST /api/analyze` body `{ref, profile, region, refresh}` → `{"job_id"}`. Runs `analyze` in a `ThreadPoolExecutor(max_workers=2)`; a second request for the same ref while one is running returns the existing job_id.
+    - `GET /api/jobs/{job_id}` → `{"status": "running"|"done"|"error", "progress": [str], "run_key", "error", "hint"}`
+    - `AuthError` anywhere → HTTP 401 `{"error": str(e), "hint": "aws sso login --profile <p>"}`
+    - Static: serves `emrscope/web/` (built SPA) at `/`, with SPA fallback to `index.html`
+  - CLI `emrscope ui [--port 8765] [--no-browser]`. uvicorn bound to **127.0.0.1 only**; opens the browser unless `--no-browser`.
+
+- [ ] **Step 1: Write failing tests** with `fastapi.testclient.TestClient` and monkeypatched collector/analyze:
+  - `test_runs_marks_analysed`: one saved result → that run has `analysed: True` and counts.
+  - `test_results_detail_404_and_200`.
+  - `test_analyze_job_lifecycle`: POST → poll until `done` → `run_key` resolves in `/api/results/{key}`.
+  - `test_duplicate_analyze_returns_same_job`.
+  - `test_auth_error_is_401_with_hint`.
+  - `test_chart_data_from_builder_log`: uses `EventLogBuilder` and asserts the keys and `len(concurrency) <= 500`.
+  - `test_server_binds_localhost` (assert the uvicorn config host == "127.0.0.1").
+- [ ] **Step 2: Run them**, expect FAIL. **Step 3: Implement.** **Step 4: Run them**, expect PASS. **Step 5: Commit** `feat: local results and dashboard API`.
+
+---
+
+### Task 17: React UI — job browser and per-execution report
+
+**Files:** Create `frontend/` (Vite + React + TypeScript + React Router + Recharts + vitest + @testing-library/react). Configure `vite.config.ts` with `build.outDir = "../src/emrscope/web"` and a dev proxy `/api → http://127.0.0.1:8765`. Modify `pyproject.toml` so the wheel includes `src/emrscope/web/**`, and `.gitignore` to ignore `src/emrscope/web/` (built artefact); add `Makefile` target `ui-build` (`cd frontend && npm ci && npm run build`).
+
+Before writing chart code, load the `dataviz` skill and follow it for colours, chart forms and stat tiles.
+
+**Interfaces:**
+- Consumes: Task 16 endpoints, exactly as specified there.
+- Produces:
+  - `frontend/src/api.ts`: typed fetchers `getProfiles`, `getRuns(params)`, `getResults`, `getResult(runKey)`, `startAnalyze(body)`, `getJob(id)`. Mirror the Python types (`Finding`, `AnalysisResult`, `RunSummary`) in `types.ts`. Any 401 throws `AuthRequiredError(hint)`.
+  - **Route `/` — Job browser:**
+    - Profile and region selectors (remembered in localStorage).
+    - Platform tabs (All / Provisioned / Serverless); filters for name, `since` (1d/7d/30d) and state.
+    - Table columns: name, ref, state badge, start, duration, analysed badge with critical/warning counts.
+    - **Clicking a row**: if analysed, open `/runs/:runKey`. If not, show an "Analyse" button that starts the job, polls `getJob` every 1.5 s showing progress lines, then navigates to the report.
+    - "Re-analyse" action on analysed rows (`refresh: true`).
+    - A 401 shows a banner with the `aws sso login --profile …` hint.
+  - **Route `/runs/:runKey` — Execution report:**
+    - Header: name, ref, platform, state, duration, Spark version, deep/reduced badge.
+    - Notes / unsupported banner.
+    - "Failure root cause" card (F-findings, evidence line in monospace).
+    - Findings grouped by severity, each expandable to show detail, recommendation and an evidence table.
+    - "Recommended config changes" as a `spark-defaults` code block with a copy button.
+    - Charts: stage timeline (horizontal bars by submit→complete), running tasks over time with an executors step line, task-duration quantile chart for the top stages.
+    - Effective config table (redacted, searchable).
+    - Reduced analyses hide the charts section and show the doctor fix.
+- [ ] **Step 1: Write failing vitest tests:**
+  - `JobBrowser.test.tsx`: renders rows from mocked `getRuns`; clicking an analysed row navigates to `/runs/<key>`; clicking Analyse on an unanalysed row calls `startAnalyze` and, after a mocked `done`, navigates.
+  - `RunReport.test.tsx`: given a fixture result (F001 MAX_RESULT_SIZE + R006), shows "Failure root cause", the recommendation text and `spark.dynamicAllocation.enabled=true` in the config block; a reduced result hides the charts and shows the doctor fix.
+  - `api.test.ts`: a 401 maps to `AuthRequiredError`.
+- [ ] **Step 2: Run** `cd frontend && npx vitest run`, expect FAIL. **Step 3: Implement.** **Step 4: Run them**, expect PASS. Then `npm run build` and `uv run emrscope ui --no-browser`; `curl -s localhost:8765/ | grep -q '<div id="root">'` succeeds.
+- [ ] **Step 5: Commit** `feat: dashboard job browser and execution report`.
+
+---
+
+### Task 18: End-to-end verification against real runs
 
 No new code unless defects are found. Fix any defects TDD-style in the owning task's files.
 
@@ -661,11 +736,12 @@ No new code unless defects are found. Fix any defects TDD-style in the owning ta
 - [ ] **Step 3:** `uv run emrscope analyze -p <p> -r eu-central-1 <serverless-app>/<job-run>` for the spec's Serverless run. Expect: deep analysis, R006 and C006 present, C007 present, completes in < 3 minutes for ~350 MB of logs. Record the parse time.
 - [ ] **Step 4:** `uv run emrscope analyze … <cluster>/<step>` for the spec's failed provisioned step. Expect: F001 MAX_RESULT_SIZE with "201 tasks". Deep analysis if Task 9b worked; otherwise reduced, with the doctor note. R006/C006 present from declared config.
 - [ ] **Step 5:** `uv run emrscope doctor … <cluster>/<step>`. Expect: "event logs on S3" failing with the exact fix text.
-- [ ] **Step 6:** Write findings vs expectations into `docs/verification/phase1.md` and commit `docs: phase 1 verification results`.
+- [ ] **Step 6:** `uv run emrscope ui -p <p>` → in the browser, pick the profile, find both runs, click → Analyse → the report renders with findings, config block and charts (Serverless) / doctor fix (provisioned, if reduced). Click again → opens the saved report without re-analysing.
+- [ ] **Step 7:** Write findings vs expectations into `docs/verification/phase1.md` and commit `docs: phase 1 verification results`.
 
 ---
 
 ## Self-review notes
-- Spec coverage for Phase 1: auth (T4), collect both platforms + S3-first + fallback (T8, T9, T9b, spike T1), parser (T5, T6), log scanner (T7), unified run model (T3), rule categories resource/skew/config/SQL/timeline/failure/contention (T10–T13), CLI and terminal/JSON report (T14, T15), doctor (T14), IAM template (T15).
+- Spec coverage for Phase 1: auth (T4), collect both platforms + S3-first + fallback (T8, T9, T9b, spike T1), parser (T5, T6), log scanner (T7), unified run model (T3), rule categories resource/skew/config/SQL/timeline/failure/contention (T10–T13), CLI and terminal/JSON report (T14, T15), doctor (T14), IAM template (T15), UI job browser + per-execution report (T16, T17).
 - Deferred by design to Phase 2+: cost and waste $, score, results store, history/fleet, `cluster` report, Serverless-vs-provisioned what-if, dashboard, AI.
 - Small output files are covered by the task-output heuristic (S007) rather than S3 listing, because output paths aren't reliably known in Phase 1.
