@@ -13,8 +13,8 @@ from typing import TypeVar
 from emrscope.auth import AuthError
 from emrscope.collect.base import Collector
 from emrscope.config import Config
-from emrscope.doctor import EVENT_LOG_FIX, run_doctor
-from emrscope.model import Run, RunRef
+from emrscope.doctor import EVENT_LOG_FIX, S3_MONITORING_FIX, run_doctor
+from emrscope.model import Platform, Run, RunRef
 from emrscope.parse.loader import LoadResult, load_event_log, open_db
 from emrscope.parse.logscan import LogMatch, scan_logs
 from emrscope.parse.reader import discover_event_log_files
@@ -45,18 +45,18 @@ class _Unavailable(Exception):
 
 
 def _optional(step: str, notes: list[str], fn: Callable[[], T]) -> T | None:
-    """Run an optional step; a falsy result or a non-auth error becomes a note."""
+    """Run an optional step; any non-auth error becomes a redacted note."""
     try:
-        out = fn()
-        if not out:
-            raise _Unavailable("nothing found")
-        return out
+        return fn()
     except AuthError:
         raise
+    except _Unavailable as e:
+        notes.append(f"{step} unavailable: {redact_text(str(e))[:_MAX_NOTE]}")
     except Exception as e:  # noqa: BLE001 - optional steps degrade, they never abort
-        msg = (str(e).strip().splitlines() or [type(e).__name__])[0]
+        first = (str(e).strip().splitlines() or [""])[0]
+        msg = f"{type(e).__name__}: {first}" if first else type(e).__name__
         notes.append(f"{step} unavailable: {redact_text(msg)[:_MAX_NOTE]}")
-        return None
+    return None
 
 
 def _read_sidecar(path: Path, db_path: Path) -> LoadResult:
@@ -117,8 +117,16 @@ def _unsupported(load: LoadResult | None) -> str | None:
     return None
 
 
+# The doctor check that locates the event log, and the fix to show when it passes but no
+# log was found anyway. Other checks (LogUri, managed persistence) don't enable deep analysis.
+_EVENT_LOG_CHECK = {Platform.PROVISIONED: ("event logs on S3", EVENT_LOG_FIX),
+                    Platform.SERVERLESS: ("S3 monitoring logUri set", S3_MONITORING_FIX)}
+
+
 def _reduced_fix(run: Run) -> str:
-    return next((c.fix for c in run_doctor(run) if not c.ok and c.fix), EVENT_LOG_FIX)
+    name, fallback = _EVENT_LOG_CHECK[run.ref.platform]
+    check = next(c for c in run_doctor(run) if c.name == name)
+    return check.fix if not check.ok and check.fix else fallback
 
 
 def analyze(ref: RunRef, collector: Collector, config: Config, cache_dir: Path,

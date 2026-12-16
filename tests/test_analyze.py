@@ -7,6 +7,7 @@ import emrscope.analyze as analyze_mod
 from emrscope.analyze import analyze
 from emrscope.auth import AuthError
 from emrscope.config import Config
+from emrscope.doctor import EVENT_LOG_FIX, S3_MONITORING_FIX
 from emrscope.model import EventLogSource, Platform, Run, RunRef
 from emrscope.report import to_json
 from emrscope.rules.base import REGISTRY
@@ -193,15 +194,65 @@ def test_optional_step_failures_become_redacted_notes(tmp_path):
         "metrics": ValueError("no metrics")})
     res = analyze(REF, fake, Config(), tmp_path)
     assert res.deep
-    assert "driver logs unavailable: boom token=***" in res.notes
-    assert "metrics unavailable: no metrics" in res.notes
+    assert "driver logs unavailable: RuntimeError: boom token=***" in res.notes
+    assert "metrics unavailable: ValueError: no metrics" in res.notes
     assert "abc123" not in to_json(res)
 
 
 def test_event_log_download_error_is_reduced(tmp_path):
     fake = FakeCollector(make_run(), real_shape(), fail={"download_event_log": OSError("disk")})
     res = analyze(REF, fake, Config(), tmp_path)
-    assert not res.deep and "event log unavailable: disk" in res.notes
+    assert not res.deep and "event log unavailable: OSError: disk" in res.notes
+
+
+def test_empty_driver_logs_and_metrics_add_no_note(tmp_path):
+    res = analyze(REF, FakeCollector(make_run(), real_shape(), driver_text=None), Config(),
+                  tmp_path)
+    assert res.deep and res.log_matches == []
+    assert res.notes == ["event log incomplete"]
+
+
+def test_load_event_log_error_is_reduced(tmp_path, monkeypatch):
+    def boom(*a, **kw):
+        raise ValueError("snappy-compressed event logs are not supported")
+
+    monkeypatch.setattr(analyze_mod, "load_event_log", boom)
+    res = analyze(REF, FakeCollector(make_run(), real_shape()), Config(), tmp_path)
+    assert not res.deep and res.event_log is None and ids(res) <= NO_DB_RULES
+    assert ("event log unavailable: ValueError: snappy-compressed event logs are not supported"
+            in res.notes)
+    assert any(n.startswith("deep analysis unavailable: ") for n in res.notes)
+    assert not (tmp_path / "load_result.json").exists()
+
+
+def deep_note(res):
+    (note,) = [n for n in res.notes if n.startswith("deep analysis unavailable: ")]
+    return note.removeprefix("deep analysis unavailable: ")
+
+
+def test_reduced_note_provisioned_without_loguri_names_event_log_fix(tmp_path):
+    run = make_run(event_log=False, conf={"spark.eventLog.dir": "hdfs:///var/log/spark/apps"})
+    run.log_uri = None
+    res = analyze(REF, FakeCollector(run), Config(), tmp_path)
+    assert deep_note(res) == EVENT_LOG_FIX
+
+
+def test_reduced_note_provisioned_download_failed_names_event_log_fix(tmp_path):
+    res = analyze(REF, FakeCollector(make_run(), builder=None), Config(), tmp_path)
+    assert deep_note(res) == EVENT_LOG_FIX
+
+
+def test_reduced_note_serverless_names_loguri_fix_not_persistence(tmp_path):
+    ref = RunRef(Platform.SERVERLESS, "APP", "RUN")
+    run = Run(ref=ref, name="p", state="SUCCESS", log_uri="s3://bkt/l/",
+              event_log=EventLogSource("s3", ["s3://bkt/l/applications/APP/jobs/RUN/sparklogs/"],
+                                       "RUN"),
+              details={"managed_persistence": False})
+    res = analyze(ref, FakeCollector(run, builder=None), Config(), tmp_path)
+    assert deep_note(res) == S3_MONITORING_FIX
+    assert "managedPersistence" not in " ".join(res.notes)
+    run.log_uri, run.event_log = None, None
+    assert deep_note(analyze(ref, FakeCollector(run), Config(), tmp_path)) == S3_MONITORING_FIX
 
 
 @pytest.mark.parametrize("step", ["describe", "download_event_log", "download_driver_logs",
