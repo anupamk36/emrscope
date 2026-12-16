@@ -23,3 +23,4 @@ packages = ["src/emrscope"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
