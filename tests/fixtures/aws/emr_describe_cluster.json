@@ -1,0 +1,22 @@
+{"Cluster": {
+  "Id": "j-TEST",
+  "Name": "DataClassifierRwd",
+  "Status": {"State": "TERMINATED",
+    "StateChangeReason": {"Code": "ALL_STEPS_COMPLETED", "Message": "Steps completed"},
+    "Timeline": {"CreationDateTime": "2026-12-10T08:00:00+00:00", "ReadyDateTime": "2026-12-10T08:10:00+00:00", "EndDateTime": "2026-12-10T09:30:00+00:00"}},
+  "ReleaseLabel": "emr-7.13.0",
+  "LogUri": "s3n://bkt/emr/logs/DataClassifierRwd/",
+  "InstanceCollectionType": "INSTANCE_GROUP",
+  "ClusterArn": "arn:aws:elasticmapreduce:eu-west-1:111122223333:cluster/j-TEST",
+  "StepConcurrencyLevel": 1,
+  "NormalizedInstanceHours": 16,
+  "AutoScalingRole": null,
+  "Tags": [{"Key": "ris_dp_component", "Value": "DataClassifier"}, {"Key": "env", "Value": "test"}],
+  "Configurations": [{"Classification": "spark-defaults", "Properties": {
+    "spark.executor.instances": "1", "spark.executor.cores": "4", "spark.executor.memory": "20g",
+    "spark.driver.maxResultSize": "2g", "spark.dynamicAllocation.enabled": "false",
+    "spark.default.parallelism": "8"}}],
+  "InstanceGroups": [
+    {"Id": "ig-M", "InstanceGroupType": "MASTER", "InstanceType": "r8g.xlarge", "Market": "ON_DEMAND", "RunningInstanceCount": 1, "RequestedInstanceCount": 1},
+    {"Id": "ig-C", "InstanceGroupType": "CORE", "InstanceType": "r8g.xlarge", "Market": "ON_DEMAND", "RunningInstanceCount": 1, "RequestedInstanceCount": 1}]
+}}

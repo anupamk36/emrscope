@@ -1,0 +1,8 @@
+{"Steps": [{
+  "Id": "s-TEST", "Name": "DataClassifierRwd",
+  "Config": {"Jar": "command-runner.jar", "Args": ["/usr/bin/spark-submit", "--class", "com.example.Main", "s3://bkt/code/app.jar", "--app", "X"]},
+  "Status": {"State": "FAILED",
+    "StateChangeReason": {},
+    "FailureDetails": {"Reason": "Unknown Error", "Message": "Exit code 1"},
+    "Timeline": {"CreationDateTime": "2026-12-10T08:11:00+00:00", "StartDateTime": "2026-12-10T08:12:00+00:00", "EndDateTime": "2026-12-10T09:20:00+00:00"}}
+}]}
