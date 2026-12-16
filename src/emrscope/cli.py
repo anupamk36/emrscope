@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+import time
+import webbrowser
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from enum import StrEnum
 from importlib import resources
 from pathlib import Path
@@ -23,16 +26,17 @@ from emrscope.auth import AuthError, aws_errors, make_session
 from emrscope.collect.base import collector_for
 from emrscope.config import DEFAULT_THRESHOLDS, Config, emrscope_home, load_config
 from emrscope.doctor import Check, run_doctor
-from emrscope.model import Platform, RunRef, RunSummary, parse_run_ref
+from emrscope.model import (Platform, RunRef, RunSummary, newest_first, parse_run_ref,
+                            parse_since)
 from emrscope.redact import redact_text
 from emrscope.report import render, to_json
 from emrscope.units import fmt_bytes, fmt_duration
 
 EXIT_ERROR, EXIT_AUTH, EXIT_NOT_FOUND = 1, 2, 3
 _NOT_FOUND_CODES = {"ResourceNotFoundException", "InvalidRequestException"}
-_SINCE_RE = re.compile(r"^(\d+)([dh])$")
 _MAX_MSG = 300
 CONFIG_FILE = "emrscope.yaml"
+UI_HOST = "127.0.0.1"
 
 app = typer.Typer(
     help="Analyse AWS EMR Spark runs (EMR on EC2 and EMR Serverless) and report whether "
@@ -123,12 +127,10 @@ def _parse_ref(s: str) -> RunRef:
 
 
 def _since(s: str) -> datetime:
-    m = _SINCE_RE.match(s.strip())
-    if not m or int(m.group(1)) == 0:
+    try:
+        return parse_since(s)
+    except ValueError:
         _die(f"Invalid --since {s!r}: use Nd or Nh, for example 7d or 12h.")
-    n, unit = int(m.group(1)), m.group(2)
-    delta = timedelta(days=n) if unit == "d" else timedelta(hours=n)
-    return datetime.now(timezone.utc) - delta
 
 
 def _check_regex(name: str | None) -> None:
@@ -144,19 +146,12 @@ def _platforms(choice: PlatformChoice) -> list[Platform]:
     return list(Platform) if choice == PlatformChoice.ALL else [Platform(choice.value)]
 
 
-def _newest_first(r: RunSummary) -> tuple:
-    """Newest start first; runs without a start time last, ordered by ref."""
-    if r.started_at is None:
-        return (1, 0.0, str(r.ref))
-    return (0, -r.started_at.timestamp(), str(r.ref))
-
-
 def _list_runs(session, platforms: list[Platform], since: datetime,
                name: str | None) -> list[RunSummary]:
     with _err().status("Listing runs"):
         runs = [r for p in platforms
                 for r in collector_for(p, session).list_runs(since, name)]
-    return sorted(runs, key=_newest_first)
+    return sorted(runs, key=newest_first)
 
 
 def _fmt_start(dt: datetime | None) -> str:
@@ -347,3 +342,36 @@ def config_init(force: Annotated[bool, typer.Option(
     with _handled(None):
         path.write_text(_config_template())
     typer.echo(f"Wrote {CONFIG_FILE}")
+
+
+def _server_config(port: int):
+    """uvicorn config for the dashboard, bound to the loopback interface only."""
+    import uvicorn
+
+    from emrscope.api.app import create_app
+
+    return uvicorn.Config(create_app(), host=UI_HOST, port=port, log_level="warning")
+
+
+def _open_when_ready(server, url: str) -> None:
+    while not server.started and not server.should_exit:
+        time.sleep(0.1)
+    if server.started:
+        webbrowser.open(url)
+
+
+@app.command()
+def ui(port: Annotated[int, typer.Option(
+           "--port", min=1, max=65535, help="Port on 127.0.0.1 to serve the dashboard on.")
+       ] = 8765,
+       no_browser: Annotated[bool, typer.Option(
+           "--no-browser", help="Do not open the dashboard in a browser.")] = False) -> None:
+    """Serve the local dashboard on 127.0.0.1 (browse runs, analyse, view reports)."""
+    import uvicorn
+
+    server = uvicorn.Server(_server_config(port))
+    url = f"http://{UI_HOST}:{port}/"
+    typer.echo(f"emrscope dashboard at {url} (Ctrl+C to stop)")
+    if not no_browser:
+        threading.Thread(target=_open_when_ready, args=(server, url), daemon=True).start()
+    server.run()

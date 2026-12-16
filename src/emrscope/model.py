@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -52,6 +52,19 @@ def parse_run_ref(s: str) -> RunRef:
     return RunRef(Platform.SERVERLESS, a, b)
 
 
+_SINCE_RE = re.compile(r"^(\d+)([dh])$")
+
+
+def parse_since(s: str) -> datetime:
+    """Parse a look-back window, Nd (days) or Nh (hours), into a UTC cut-off time."""
+    m = _SINCE_RE.match(s.strip())
+    if not m or int(m.group(1)) == 0:
+        raise ValueError(f"Invalid since value {s!r}: use Nd or Nh, for example 7d or 12h.")
+    n, unit = int(m.group(1)), m.group(2)
+    delta = timedelta(days=n) if unit == "d" else timedelta(hours=n)
+    return datetime.now(timezone.utc) - delta
+
+
 @dataclass
 class RunSummary:
     ref: RunRef
@@ -59,6 +72,13 @@ class RunSummary:
     state: str
     started_at: datetime | None = None
     ended_at: datetime | None = None
+
+
+def newest_first(r: RunSummary) -> tuple:
+    """Sort key: newest start first; runs without a start time last, ordered by ref."""
+    if r.started_at is None:
+        return (1, 0.0, str(r.ref))
+    return (0, -r.started_at.timestamp(), str(r.ref))
 
 
 @dataclass

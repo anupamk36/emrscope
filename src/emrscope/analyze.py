@@ -19,6 +19,7 @@ from emrscope.parse.loader import LoadResult, load_event_log, open_db
 from emrscope.parse.logscan import LogMatch, scan_logs
 from emrscope.parse.reader import discover_event_log_files
 from emrscope.redact import redact_conf, redact_text
+from emrscope.results import save_result
 from emrscope.rules.base import AnalysisContext, Finding, run_rules
 
 T = TypeVar("T")
@@ -175,7 +176,9 @@ def analyze(ref: RunRef, collector: Collector, config: Config, cache_dir: Path,
     safe_run = dataclasses.replace(
         run, declared_conf=redact_conf(run.declared_conf),
         state_reason=None if run.state_reason is None else redact_text(run.state_reason))
-    return AnalysisResult(
+    result = AnalysisResult(
         run=safe_run, findings=findings, log_matches=log_matches, deep=deep, event_log=load,
         notes=notes, rule_errors=[redact_text(e) for e in errors],
         unsupported_reason=unsupported, effective_conf=redact_conf(effective_conf))
+    save_result(result, cache_dir)
+    return result

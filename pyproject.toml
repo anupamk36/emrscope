@@ -5,14 +5,14 @@ description = "Analyse AWS EMR Spark runs"
 requires-python = ">=3.11"
 dependencies = [
     "boto3", "duckdb", "pyarrow", "orjson", "zstandard", "lz4",
-    "typer", "rich", "pyyaml", "requests",
+    "typer", "rich", "pyyaml", "requests", "fastapi", "uvicorn",
 ]
 
 [project.scripts]
 emrscope = "emrscope.cli:app"
 
 [dependency-groups]
-dev = ["pytest", "moto[s3]"]
+dev = ["pytest", "moto[s3]", "httpx"]
 
 [build-system]
 requires = ["hatchling"]
