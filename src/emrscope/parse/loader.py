@@ -33,11 +33,43 @@ def open_db(db_path: Path) -> duckdb.DuckDBPyConnection:
     return duckdb.connect(str(db_path), read_only=True)
 
 
+def _to_int(v):
+    if v is None or isinstance(v, bool):
+        return None if v is None else int(v)
+    if isinstance(v, int):
+        return v if -(2**63) <= v < 2**63 else None
+    if isinstance(v, float):
+        return int(v) if v == v and abs(v) < 2**63 else None
+    if isinstance(v, str):
+        try:
+            return _to_int(float(v) if any(c in v for c in ".eE") else int(v))
+        except ValueError:
+            return None
+    return None
+
+
+def _to_str(v):
+    return None if v is None else v if isinstance(v, str) else str(v)
+
+
+def _to_bool(v):
+    return None if v is None else bool(v)
+
+
+def _coerce(value, arrow_type):
+    if pa.types.is_integer(arrow_type):
+        return _to_int(value)
+    if pa.types.is_boolean(arrow_type):
+        return _to_bool(value)
+    return _to_str(value)
+
+
 def _flush(con, table: str, rows: list[tuple]) -> None:
     if not rows:
         return
-    cols = list(zip(*rows))
     schema = ARROW_SCHEMAS[table]
+    types = [f.type for f in schema]
+    cols = list(zip(*[tuple(_coerce(v, t) for v, t in zip(r, types)) for r in rows]))
     batch_tbl = pa.table(  # noqa: F841 - referenced by DuckDB replacement scan
         {n: pa.array(c, type=schema.field(n).type) for n, c in zip(schema.names, cols)},
         schema=schema,

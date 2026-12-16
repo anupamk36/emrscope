@@ -61,7 +61,7 @@ def test_executor_removal_jobs_stages(tmp_path):
     assert db.execute("select failure_reason, complete_ms from stages").fetchone() == ("boom", 1000)
 
 
-def test_incomplete_stage_row_and_truncated(tmp_path):
+def test_incomplete_stage_row_kept_without_completion(tmp_path):
     b = EventLogBuilder()
     b._events.append({"Event": "SparkListenerStageSubmitted",
                       "Stage Info": {"Stage ID": 3, "Stage Attempt ID": 0, "Stage Name": "s",
@@ -75,3 +75,92 @@ def test_stale_tmp_removed_and_no_tmp_left(tmp_path):
     (tmp_path / "e.duckdb.tmp").write_text("junk")
     r = _load(tmp_path, EventLogBuilder().end(1))
     assert r.db_path.exists() and not (tmp_path / "e.duckdb.tmp").exists()
+
+
+def _task_end(**over):
+    ev = {"Event": "SparkListenerTaskEnd", "Stage ID": 0, "Stage Attempt ID": 0,
+          "Task End Reason": {"Reason": "Success"},
+          "Task Info": {"Task ID": 1, "Index": 0, "Attempt": 0, "Launch Time": 5,
+                        "Executor ID": "1", "Finish Time": 15, "Failed": False, "Killed": False},
+          "Task Metrics": {"Executor Run Time": 10, "Executor CPU Time": 7_000_000,
+                           "JVM GC Time": 3, "Input Metrics": {"Bytes Read": 99},
+                           "Disk Bytes Spilled": 42,
+                           "Shuffle Read Metrics": {"Remote Bytes Read": 100,
+                                                    "Local Bytes Read": 23, "Fetch Wait Time": 4}}}
+    ev.update(over)
+    return ev
+
+
+def test_task_columns_and_shuffle_sum(tmp_path):
+    db = open_db(_load(tmp_path, EventLogBuilder().raw(_task_end()).end(1)).db_path)
+    row = db.execute("select run_ms, cpu_ns, gc_ms, input_bytes, disk_spill, failed, end_reason, "
+                     "shuffle_read_bytes, shuffle_fetch_wait_ms, launch_ms, finish_ms from tasks").fetchone()
+    assert row == (10, 7_000_000, 3, 99, 42, False, "Success", 123, 4, 5, 15)
+
+
+def test_peak_is_max_across_sources(tmp_path):
+    b = (EventLogBuilder().stage_executor_metrics("1", 0, jvm_heap=100, jvm_offheap=900)
+         .raw(_task_end(**{"Task Executor Metrics": {"JVMHeapMemory": 500, "JVMOffHeapMemory": 50}}))
+         .stage_executor_metrics("1", 1, jvm_heap=200, jvm_offheap=10).end(1))
+    row = open_db(_load(tmp_path, b).db_path).execute(
+        "select jvm_heap_peak, jvm_offheap_peak from executor_peaks").fetchall()
+    assert row == [(500, 900)]
+
+
+def test_plan_tree_three_levels_depth_first(tmp_path):
+    def n(name, kids=()):
+        return {"nodeName": name, "simpleString": name, "children": list(kids)}
+    plan = n("A", [n("B", [n("C")]), n("D")])
+    b = EventLogBuilder().raw({"Event": "org.apache.spark.sql.execution.ui.SparkListenerSQLExecutionStart",
+                               "executionId": 1, "description": "d", "sparkPlanInfo": plan, "time": 0}).end(1)
+    names = [r[0] for r in open_db(_load(tmp_path, b).db_path).execute(
+        "select node_name from sql_plan_nodes").fetchall()]
+    assert names == ["A", "B", "C", "D"]
+
+
+def test_bad_types_do_not_abort_load(tmp_path):
+    ev = _task_end()
+    ev["Task Metrics"]["Executor Run Time"] = "12"
+    ev["Task Metrics"]["JVM GC Time"] = 3.0
+    ev["Task Metrics"]["Result Size"] = {"weird": 1}
+    ev["Task Info"]["Failed"] = 1
+    db = open_db(_load(tmp_path, EventLogBuilder().raw(ev).end(1)).db_path)
+    assert db.execute("select run_ms, gc_ms, result_size, failed from tasks").fetchone() == (12, 3, None, True)
+
+
+def test_truncated_gz_is_incomplete_but_keeps_rows(tmp_path):
+    b = EventLogBuilder().executor("1", 4, 0).stage(0, [TaskSpec()] * 50).end(1)
+    p = b.write(tmp_path / "log", compression="gz")
+    data = p.read_bytes()
+    p.write_bytes(data[: int(len(data) * 0.8)])
+    r = load_event_log([p], tmp_path / "e.duckdb")
+    assert r.complete is False
+    n = open_db(r.db_path).execute("select count(*) from tasks").fetchone()[0]
+    assert 0 < n < 50
+
+
+def test_inprogress_with_app_end_is_incomplete(tmp_path):
+    p = EventLogBuilder().end(1).write(tmp_path / "log")
+    q = p.with_name(p.name + ".inprogress")
+    p.rename(q)
+    assert load_event_log([q], tmp_path / "e.duckdb").complete is False
+
+
+def test_half_line_counts_malformed(tmp_path):
+    p = EventLogBuilder().end(1).write(tmp_path / "log")
+    with open(p, "ab") as f:
+        f.write(b'{"Event": "SparkListenerJobS')
+    r = load_event_log([p], tmp_path / "e.duckdb")
+    assert r.malformed_lines == 1 and r.complete is True
+
+
+def test_crash_leaves_no_db_or_tmp(tmp_path, monkeypatch):
+    import emrscope.parse.loader as L
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(L, "_flush", boom)
+    import pytest
+    with pytest.raises(RuntimeError):
+        _load(tmp_path, EventLogBuilder().raw(_task_end()).end(1))
+    assert not (tmp_path / "e.duckdb").exists() and not (tmp_path / "e.duckdb.tmp").exists()
