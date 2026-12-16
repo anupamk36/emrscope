@@ -1,0 +1,16 @@
+{"jobRun": {
+ "applicationId": "APP", "jobRunId": "RUN", "name": "Producer", "arn": "arn:aws:emr-serverless:eu-west-1:000000000000:/applications/APP/jobruns/RUN",
+ "state": "SUCCESS", "stateDetails": "",
+ "releaseLabel": "emr-7.2.0",
+ "createdAt": "2026-12-01T10:00:00+00:00", "updatedAt": "2026-12-01T10:20:00+00:00",
+ "startedAt": "2026-12-01T10:01:00+00:00", "endedAt": "2026-12-01T10:19:00+00:00",
+ "configurationOverrides": {
+  "applicationConfiguration": [{"classification": "spark-defaults", "properties": {
+    "spark.executor.instances": "1", "spark.executor.cores": "4",
+    "spark.dynamicAllocation.enabled": "false", "spark.default.parallelism": "8"}}],
+  "monitoringConfiguration": {"s3MonitoringConfiguration": {"logUri": "s3://bkt/emr-serverless/logs/Producer/"}}},
+ "jobDriver": {"sparkSubmit": {"entryPoint": "s3://bkt/jobs/app.jar", "sparkSubmitParameters": "--class com.roche.producer.Main"}},
+ "tags": {"team": "fake"},
+ "totalResourceUtilization": {"vCPUHour": 1.301, "memoryGBHour": 5.204, "storageGBHour": 0.0},
+ "billedResourceUtilization": {"vCPUHour": 1.301, "memoryGBHour": 5.204, "storageGBHour": 0.0},
+ "totalExecutionDurationSeconds": 1080}}
