@@ -124,15 +124,15 @@ class ServerlessCollector:
 
     def download_driver_logs(self, run: Run, dest: Path) -> list[Path]:
         out: list[Path] = []
-        for uri in run.driver_log_uris:
-            bucket, key = parse_s3_uri(uri)
-            try:
-                with aws_errors(self._profile):
+        with aws_errors(self._profile):
+            for uri in run.driver_log_uris:
+                bucket, key = parse_s3_uri(uri)
+                try:
                     out.append(download(self._s3, bucket, key, Path(dest) / Path(key).name))
-            except ClientError as e:
-                if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
-                    continue
-                raise
+                except ClientError as e:
+                    if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                        continue
+                    raise
         return out
 
     def metrics(self, run: Run) -> dict[str, list[float]]:

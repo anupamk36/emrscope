@@ -90,3 +90,44 @@ def test_download_event_log_empty_and_driver_logs(tmp_path):
     s3.put_object(Bucket="bkt", Key="emr-serverless/logs/Producer/applications/APP/jobs/RUN/SPARK_DRIVER/stderr.gz", Body=b"x")
     got = c.download_driver_logs(run, tmp_path / "d")
     assert len(got) == 1 and got[0].name == "stderr.gz"
+
+
+def _driver_run():
+    return _collector().describe(REF)
+
+
+_KEYS = [f"emr-serverless/logs/Producer/applications/APP/jobs/RUN/SPARK_DRIVER/{n}.gz" for n in ("stderr", "stdout")]
+
+
+class _S3:
+    """Minimal fake S3: download_file raises per-key errors or writes bytes."""
+
+    def __init__(self, errors):
+        self.errors = errors
+
+    def download_file(self, bucket, key, dest):
+        if key in self.errors:
+            raise self.errors[key]
+        Path(dest).write_bytes(b"x")
+
+
+def test_expired_token_names_profile(tmp_path):
+    from types import SimpleNamespace
+
+    from emrscope.auth import AuthError
+
+    err = ClientError({"Error": {"Code": "ExpiredToken"}}, "GetObject")
+    emr = FakeClient({"get_job_run": _load("serverless_get_job_run.json"),
+                      "get_application": _load("serverless_get_application.json")})
+    c = ServerlessCollector(SimpleNamespace(profile_name="dca"),
+                            clients={"emr-serverless": emr, "s3": _S3(dict.fromkeys(_KEYS, err))})
+    with pytest.raises(AuthError) as e:
+        c.download_driver_logs(c.describe(REF), tmp_path)
+    assert "aws sso login --profile dca" in str(e.value)
+
+
+def test_driver_log_404_skips_one(tmp_path):
+    nf = ClientError({"Error": {"Code": "404"}}, "HeadObject")
+    c = _collector(s3=_S3({"emr-serverless/logs/Producer/applications/APP/jobs/RUN/SPARK_DRIVER/stderr.gz": nf}))
+    got = c.download_driver_logs(c.describe(REF), tmp_path)
+    assert [p.name for p in got] == ["stdout.gz"]
