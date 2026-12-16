@@ -67,7 +67,7 @@ def scan_without_pushdown(ctx):
         select execution_id, simple_string from sql_plan_nodes
         where {_SCAN} and strpos(simple_string, 'PushedFilters: []') > 0
           and strpos(simple_string, 'PartitionFilters: []') > 0
-        order by execution_id""")
+        order by execution_id, simple_string, node_name""")  # total order: dedup/cap stable
     out, seen = [], set()
     for eid, s in rows:
         frag = _fragment(s)

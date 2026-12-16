@@ -65,3 +65,27 @@ def test_q004_row_based_format(tmp_path):
 
 def test_q004_quiet(tmp_path):
     assert "Q004" not in ids(tmp_path, [("Scan parquet db.events", PUSHED)])
+
+
+def _scan(table, schema="struct<id:int>"):
+    return (f"FileScan parquet {table}[id#1] Batched: true, DataFilters: [], Format: Parquet, "
+            f"Location: InMemoryFileIndex(1 paths)[s3://bkt/{table}], PartitionFilters: [], "
+            f"PushedFilters: [], ReadSchema: {schema}")
+
+
+def test_q003_dedup_and_cap_are_deterministic(tmp_path):
+    # One execution, 6 distinct unfiltered scans plus a duplicate db.t3 fragment, inserted
+    # out of order. Ties on execution_id are broken by simple_string, so the first 5
+    # distinct fragments in that order survive and db.t5 is cut by the cap.
+    nodes = [("Scan parquet db.t5", _scan("db.t5")),
+             ("Scan parquet db.t3", _scan("db.t3", "struct<id:int,x:int>")),
+             ("Scan parquet db.t1", _scan("db.t1")),
+             ("Scan parquet db.t4", _scan("db.t4")),
+             ("Scan parquet db.t0", _scan("db.t0")),
+             ("Scan parquet db.t3", _scan("db.t3")),
+             ("Scan parquet db.t2", _scan("db.t2"))]
+    b = EventLogBuilder().sql(1, nodes, 0, 5).end(9)
+    findings, errors = run_rules(ctx_from(b, tmp_path))
+    assert errors == []
+    got = [(f.evidence["execution_id"], f.evidence["scan"]) for f in findings if f.rule_id == "Q003"]
+    assert got == [(1, f"db.t{i} InMemoryFileIndex(1 paths)[s3://bkt/db.t{i}]") for i in range(5)]
