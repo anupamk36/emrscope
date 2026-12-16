@@ -53,6 +53,13 @@ def _norm_log_uri(uri: str | None) -> str | None:
     return uri
 
 
+def _norm_s3(uri: str) -> str:
+    for scheme in ("s3n://", "s3a://"):
+        if uri.startswith(scheme):
+            return "s3://" + uri[len(scheme):]
+    return uri
+
+
 def _code(e: ClientError) -> str:
     return e.response.get("Error", {}).get("Code", "")
 
@@ -105,6 +112,7 @@ class ProvisionedCollector:
                 groups = self._fleets(cid)
             else:
                 groups = [self._group(g) for g in cl.get("InstanceGroups", [])]
+            managed = self._managed_scaling(cid)
 
         conf: dict[str, str] = {}
         for c in cl.get("Configurations", []) or []:
@@ -135,22 +143,28 @@ class ProvisionedCollector:
         log_uri = _norm_log_uri(cl.get("LogUri"))
         drivers: list[str] = []
         yarn_app_id = ref.run_id if ref.run_id and ref.run_id.startswith("application_") else None
-        if log_uri:
-            if step:
-                base = f"{log_uri}{cid}/steps/{step['Id']}/"
-                drivers = [base + "stderr.gz", base + "stdout.gz"]
+        with aws_errors(self._profile):
+            if log_uri:
+                if step:
+                    base = f"{log_uri}{cid}/steps/{step['Id']}/"
+                    drivers = [base + "stderr.gz", base + "stdout.gz"]
+                    if not yarn_app_id:
+                        yarn_app_id = self._app_id_from_stderr(base + "stderr.gz")
                 if not yarn_app_id:
-                    yarn_app_id = self._app_id_from_stderr(base + "stderr.gz")
-            if not yarn_app_id:
-                yarn_app_id = self._app_id_from_containers(f"{log_uri}{cid}/containers/")
+                    yarn_app_id = self._app_id_from_containers(f"{log_uri}{cid}/containers/")
 
-        ev_dir = conf.get("spark.eventLog.dir", "")
+        ev_dir = _norm_s3(conf.get("spark.eventLog.dir", ""))
         event_log = None
+        notes: dict[str, str] = {}
         if ev_dir.startswith("s3") and yarn_app_id:
             event_log = EventLogSource("s3", [f"{ev_dir.rstrip('/')}/{yarn_app_id}"], yarn_app_id)
         elif (PERSISTENT_UI_ENABLED and yarn_app_id and cl.get("ClusterArn")
               and c_end and _now() - c_end < PERSISTENT_UI_MAX_AGE):
             event_log = EventLogSource("persistent_ui", [cl["ClusterArn"]], yarn_app_id)
+        if ev_dir.startswith("s3://") and not yarn_app_id:
+            note = "spark.eventLog.dir is on S3 but the YARN application id could not be determined"
+            log.warning("%s (%s)", note, ref)
+            notes["event_log_note"] = note
 
         return Run(
             ref=ref, name=name, state=state, state_reason=reason or None,
@@ -161,15 +175,26 @@ class ProvisionedCollector:
             details={
                 "instance_groups": groups,
                 "instance_collection": collection,
-                "managed_scaling": bool(cl.get("AutoScalingRole")) or bool(cl.get("ManagedScalingPolicy")),
+                "managed_scaling": managed,
                 "step_concurrency": cl.get("StepConcurrencyLevel"),
                 "normalized_instance_hours": cl.get("NormalizedInstanceHours"),
                 "cluster_started_at": c_start,
                 "cluster_ended_at": c_end,
+                **notes,
             },
             log_uri=log_uri, event_log=event_log,
             driver_log_uris=drivers, yarn_app_id=yarn_app_id,
         )
+
+    def _managed_scaling(self, cid: str) -> bool | None:
+        try:
+            resp = self._emr.get_managed_scaling_policy(ClusterId=cid)
+        except ClientError as e:
+            if _code(e) in _DENIED:
+                log.warning("managed scaling unknown: AccessDenied for GetManagedScalingPolicy")
+                return None
+            raise
+        return bool(resp.get("ManagedScalingPolicy"))
 
     @staticmethod
     def _group(g: dict) -> dict:

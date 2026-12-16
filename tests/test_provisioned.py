@@ -22,12 +22,15 @@ def _load(name):
     return json.loads((FIX / name).read_text())
 
 
-def _collector(s3=None, cluster=None, cw=None):
+def _collector(s3=None, cluster=None, cw=None, scaling=None, profile=None):
     emr = FakeClient({
+        "get_managed_scaling_policy": {} if scaling is None else scaling,
         "describe_cluster": cluster or _load("emr_describe_cluster.json"),
         "list_steps": _load("emr_list_steps.json"),
     })
-    return ProvisionedCollector(None, clients={"emr": emr, "s3": s3, "cloudwatch": cw})
+    class _S:
+        profile_name = profile
+    return ProvisionedCollector(_S() if profile else None, clients={"emr": emr, "s3": s3, "cloudwatch": cw})
 
 
 def _s3_with_stderr(body: bytes | None, extra_keys=()):
@@ -58,7 +61,8 @@ def test_describe_merges_conf_and_tags():
     assert d["instance_collection"] == "INSTANCE_GROUP"
     assert d["instance_groups"][1]["instance_type"] == "r8g.xlarge"
     assert d["instance_groups"][1]["market"] == "ON_DEMAND"
-    assert d["managed_scaling"] is False and d["step_concurrency"] == 1
+    assert d["managed_scaling"] is False
+    assert d["step_concurrency"] == 1
     assert d["normalized_instance_hours"] == 16
     assert d["cluster_ended_at"].tzinfo is not None
 
@@ -199,3 +203,61 @@ def test_collector_for_provisioned():
         def client(self, name):
             return FakeClient({})
     assert isinstance(collector_for(Platform.PROVISIONED, S()), ProvisionedCollector)
+
+
+def test_managed_scaling_true():
+    pol = {"ManagedScalingPolicy": {"ComputeLimits": {"UnitType": "Instances", "MinimumCapacityUnits": 1, "MaximumCapacityUnits": 4}}}
+    with mock_aws():
+        run = _collector(_s3_with_stderr(None), scaling=pol).describe(REF)
+    assert run.details["managed_scaling"] is True
+
+
+def test_managed_scaling_access_denied_is_unknown(caplog):
+    err = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetManagedScalingPolicy")
+    with mock_aws(), caplog.at_level("WARNING"):
+        run = _collector(_s3_with_stderr(None), scaling=err).describe(REF)
+    assert run.details["managed_scaling"] is None
+    assert "managed scaling unknown" in caplog.text
+
+
+@pytest.mark.parametrize("op", ["get_object", "list_objects_v2"])
+def test_expired_token_on_s3_raises_autherror(op):
+    from emrscope.auth import AuthError
+
+    def expired(op_name):
+        return ClientError({"Error": {"Code": "ExpiredToken", "Message": "x"}}, op_name)
+
+    class Pag:
+        def paginate(self, **k):
+            raise expired("ListObjectsV2")
+
+    class BoomS3:
+        def get_object(self, **k):
+            if op == "get_object":
+                raise expired("GetObject")
+            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "x"}}, "GetObject")
+
+        def get_paginator(self, name):
+            return Pag()
+
+    c = _collector(BoomS3(), profile="dca")
+    with pytest.raises(AuthError, match="dca"):
+        c.describe(REF)
+
+
+def test_eventlog_dir_s3_without_app_id_notes(caplog):
+    cluster = _load("emr_describe_cluster.json")
+    cluster["Cluster"]["Configurations"][0]["Properties"]["spark.eventLog.dir"] = "s3a://bkt/sparklogs"
+    with mock_aws(), caplog.at_level("WARNING"):
+        run = _collector(_s3_with_stderr(None), cluster=cluster).describe(REF)
+    assert run.event_log is None
+    assert "could not be determined" in run.details["event_log_note"]
+    assert "could not be determined" in caplog.text
+
+
+def test_eventlog_dir_scheme_normalised():
+    cluster = _load("emr_describe_cluster.json")
+    cluster["Cluster"]["Configurations"][0]["Properties"]["spark.eventLog.dir"] = "s3a://bkt/sparklogs"
+    with mock_aws():
+        run = _collector(_s3_with_stderr(b"application_1_0001"), cluster=cluster).describe(REF)
+    assert run.event_log.uris == ["s3://bkt/sparklogs/application_1_0001"]
