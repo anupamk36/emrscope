@@ -1,0 +1,68 @@
+import pytest
+from botocore.exceptions import ClientError, NoCredentialsError, TokenRetrievalError
+
+from emrscope.auth import AuthError, aws_errors, make_session
+
+
+def test_expired_token_message():
+    with pytest.raises(AuthError) as e:
+        with aws_errors("dca"):
+            raise ClientError({"Error": {"Code": "ExpiredToken"}}, "ListObjectsV2")
+    assert str(e.value) == (
+        "AWS credentials for profile 'dca' have expired. Run: aws sso login --profile dca"
+    )
+
+
+def test_expired_token_no_profile():
+    with pytest.raises(AuthError) as e:
+        with aws_errors(None):
+            raise ClientError({"Error": {"Code": "ExpiredToken"}}, "ListObjectsV2")
+    assert str(e.value) == "AWS credentials have expired. Run: aws sso login"
+
+
+def test_sso_token_error_message():
+    with pytest.raises(AuthError) as e:
+        with aws_errors("dca"):
+            raise TokenRetrievalError(provider="sso", error_msg="x")
+    assert str(e.value) == (
+        "AWS credentials for profile 'dca' have expired. Run: aws sso login --profile dca"
+    )
+
+
+def test_no_credentials():
+    with pytest.raises(AuthError) as e:
+        with aws_errors(None):
+            raise NoCredentialsError()
+    assert "No AWS credentials found" in str(e.value)
+
+
+def test_access_denied_names_operation():
+    with pytest.raises(AuthError) as e:
+        with aws_errors("dca"):
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+    assert "GetObject" in str(e.value)
+    assert "emrscope iam-policy" in str(e.value)
+
+
+def test_other_errors_pass_through():
+    with pytest.raises(ClientError):
+        with aws_errors("dca"):
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+    with pytest.raises(ValueError):
+        with aws_errors("dca"):
+            raise ValueError("x")
+
+
+def test_missing_profile(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.write_text("")
+    creds = tmp_path / "credentials"
+    creds.write_text("")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(cfg))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(creds))
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    with pytest.raises(AuthError) as e:
+        make_session("nope", None)
+    assert str(e.value) == (
+        "AWS profile 'nope' not found. Configure it with: aws configure sso --profile nope"
+    )
