@@ -56,7 +56,25 @@ def test_s003_oversized_partitions(tmp_path):
     b = EventLogBuilder().stage(1, tasks).end(1)
     f = by_id(ctx_from(b, tmp_path), "S003")
     assert len(f) == 1 and f[0].stage_id == 1
-    assert f[0].config_changes["spark.sql.shuffle.partitions"] == str(10 * GB // (128 * MB))
+    assert f[0].config_changes == {"spark.sql.shuffle.partitions": str(10 * GB // (128 * MB))}
+
+
+def test_s003_input_dominated_recommends_max_partition_bytes(tmp_path):
+    tasks = [TaskSpec(input_bytes=1 * GB, shuffle_read_bytes=10 * MB)] * 10
+    b = EventLogBuilder().stage(3, tasks).end(1)
+    f = by_id(ctx_from(b, tmp_path), "S003")
+    assert len(f) == 1 and f[0].stage_id == 3
+    assert f[0].config_changes == {"spark.sql.files.maxPartitionBytes": "134217728"}
+    assert "input splits are too large" in f[0].detail + f[0].recommendation
+
+
+def test_s003_shuffle_dominated_recommends_shuffle_partitions(tmp_path):
+    tasks = [TaskSpec(input_bytes=10 * MB, shuffle_read_bytes=1 * GB)] * 4
+    b = EventLogBuilder().stage(5, tasks).end(1)
+    f = by_id(ctx_from(b, tmp_path), "S003")
+    assert len(f) == 1 and f[0].stage_id == 5
+    total = 4 * (GB + 10 * MB)
+    assert f[0].config_changes == {"spark.sql.shuffle.partitions": str(-(-total // (128 * MB)))}
 
 
 def test_s004_tiny_tasks(tmp_path):
@@ -91,6 +109,21 @@ def test_s006_quiet_with_aqe_on_or_custom_partitions_or_good_size(tmp_path):
         "spark.sql.adaptive.enabled": "false", "spark.sql.shuffle.partitions": "400"}), "S006") == []
     assert by_id(ctx_from(_s006_builder(100 * MB), tmp_path / "c", conf={
         "spark.sql.adaptive.enabled": "false"}), "S006") == []
+
+
+def test_s006_quiet_for_200_task_scan_stage_without_shuffle_read(tmp_path):
+    conf = {"spark.sql.adaptive.enabled": "false"}
+    scan = EventLogBuilder().stage(0, [TaskSpec(input_bytes=MB)] * 200).end(1)
+    assert by_id(ctx_from(scan, tmp_path / "a", conf=conf), "S006") == []
+    # Shuffle read metrics absent entirely -> NULL shuffle_read_bytes.
+    b = EventLogBuilder().stage(0, [TaskSpec()] * 200).end(1)
+    for ev in b._events:
+        if ev["Event"] == "SparkListenerTaskEnd":
+            del ev["Task Metrics"]["Shuffle Read Metrics"]
+    ctx = ctx_from(b, tmp_path / "b", conf=conf)
+    assert ctx.db.execute(
+        "select count(*) from tasks where shuffle_read_bytes is null").fetchall() == [(200,)]
+    assert by_id(ctx, "S006") == []
 
 
 def test_s007_small_output_files(tmp_path):

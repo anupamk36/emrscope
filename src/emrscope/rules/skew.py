@@ -75,24 +75,35 @@ def shuffle_read_skew(ctx):
 @rule("S003", "skew")
 def oversized_partitions(ctx):
     rows = _q(ctx, f"""
-        select stage_id, count(*) n, median(b) med, sum(b) total from (
-          select stage_id, coalesce(input_bytes, 0) + coalesce(shuffle_read_bytes, 0) b
+        select stage_id, count(*) n, median(b) med, sum(b) total, sum(i) inp, sum(s) shuf
+        from (
+          select stage_id, coalesce(input_bytes, 0) i, coalesce(shuffle_read_bytes, 0) s,
+                 coalesce(input_bytes, 0) + coalesce(shuffle_read_bytes, 0) b
           from ok) group by stage_id
         having median(b) > ? order by med desc, stage_id limit {CAP}""",
         [ctx.thresholds["partition_bytes_high"]])
     out = []
-    for sid, n, med, total in rows:
-        target = ceil(total / (128 * MB))
-        out.append(Finding(
-            "S003", "skew", Severity.WARNING, "Oversized partitions",
-            f"Stage {sid}: median task processes {fmt_bytes(med)} across {n} tasks, "
-            "which risks spill and long tasks.",
-            f"Increase spark.sql.shuffle.partitions to about {target} "
-            "(roughly 128 MiB per partition) or enable AQE coalescing/splitting.",
-            evidence={"median_bytes": float(med), "stage_total_bytes": int(total),
-                      "tasks": int(n)},
-            config_changes={"spark.sql.shuffle.partitions": str(target)},
-            stage_id=int(sid)))
+    for sid, n, med, total, inp, shuf in rows:
+        evidence = {"median_bytes": float(med), "stage_total_bytes": int(total),
+                    "input_bytes": int(inp), "shuffle_read_bytes": int(shuf),
+                    "tasks": int(n)}
+        if inp >= shuf:
+            # Scan stage: task count follows input splits, not shuffle partitions.
+            detail = (f"Stage {sid}: median task processes {fmt_bytes(med)} across {n} "
+                      "tasks; input splits are too large, which risks spill and long tasks.")
+            rec = ("Lower spark.sql.files.maxPartitionBytes to 128 MiB (134217728) so the "
+                   "scan is split into more, smaller tasks.")
+            changes = {"spark.sql.files.maxPartitionBytes": str(128 * MB)}
+        else:
+            target = ceil(total / (128 * MB))
+            detail = (f"Stage {sid}: median task processes {fmt_bytes(med)} across {n} "
+                      "tasks, which risks spill and long tasks.")
+            rec = (f"Increase spark.sql.shuffle.partitions to about {target} "
+                   "(roughly 128 MiB per partition) or enable AQE coalescing/splitting.")
+            changes = {"spark.sql.shuffle.partitions": str(target)}
+        out.append(Finding("S003", "skew", Severity.WARNING, "Oversized partitions",
+                           detail, rec, evidence=evidence, config_changes=changes,
+                           stage_id=int(sid)))
     return out
 
 
@@ -137,10 +148,10 @@ def default_shuffle_partitions(ctx):
         return []
     lo, hi = ctx.thresholds["partition_bytes_low"], ctx.thresholds["partition_bytes_high"]
     rows = _q(ctx, """
-        select stage_id, median(coalesce(shuffle_read_bytes, 0)) med from ok
-        group by stage_id having count(*) = 200
-           and (median(coalesce(shuffle_read_bytes, 0)) < ?
-                or median(coalesce(shuffle_read_bytes, 0)) > ?)
+        select stage_id, median(shuffle_read_bytes) med from ok
+        where shuffle_read_bytes is not null
+        group by stage_id having count(*) = 200 and sum(shuffle_read_bytes) > 0
+           and (median(shuffle_read_bytes) < ? or median(shuffle_read_bytes) > ?)
         order by stage_id limit 1""", [lo, hi])
     if not rows:
         return []
