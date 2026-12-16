@@ -18,10 +18,13 @@ dev = ["pytest", "moto[s3]", "httpx2"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+# The built SPA is gitignored; artifacts ships it in every target (sdist and wheel), so a wheel
+# built from the sdist still has the UI. Run `make ui-build` first, or use `make dist`.
+artifacts = ["src/emrscope/web/**"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/emrscope"]
-# The built SPA is gitignored; artifacts puts it in the wheel anyway (run `make ui-build` first).
-artifacts = ["src/emrscope/web/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
