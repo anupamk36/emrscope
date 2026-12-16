@@ -27,7 +27,7 @@ def test_truncated_last_line_is_skipped(tmp_path):
     p.write_bytes(p.read_bytes() + b'{"Event":"SparkListenerTaskEnd","Sta')
     s = EventStream([p])
     evs = list(s)
-    assert s.malformed_lines == 1 and len(evs) >= 2
+    assert s.malformed_lines == 1 and len(evs) == 3 and not s.truncated
 
 
 def test_snappy_rejected(tmp_path):
@@ -58,3 +58,18 @@ def test_builder_task_shape(tmp_path):
     assert ends[1]["Task End Reason"] == {"Reason": "ExecutorLostFailure"}
     assert [e["Task Info"]["Index"] for e in ends] == [0, 1]
     assert ends[1]["Task Info"]["Task ID"] > ends[0]["Task Info"]["Task ID"]
+
+
+@pytest.mark.parametrize("comp", ["gz", "zstd", "lz4"])
+def test_truncated_compressed_stream_keeps_earlier_events(tmp_path, comp):
+    b = EventLogBuilder()
+    for i in range(300):
+        b.stage(i, [TaskSpec() for _ in range(5)])
+    p = b.write(tmp_path, compression=comp)
+    p.write_bytes(p.read_bytes()[: int(p.stat().st_size * 0.7)])
+    s = EventStream([p])
+    evs = list(s)
+    assert 0 < len(evs) < len(b.events())
+    assert s.malformed_lines <= 1  # at most a cut final line, never a decompress error
+    if comp != "zstd":  # zstd stream_reader may end silently on truncation
+        assert s.truncated

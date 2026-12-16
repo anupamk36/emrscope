@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import io
 import re
+import zlib
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import IO
@@ -13,6 +14,9 @@ import orjson
 import zstandard
 
 _INPROGRESS = ".inprogress"
+# Errors raised by decompressors on cut-off/corrupt streams (OSError covers
+# gzip.BadGzipFile; RuntimeError is what lz4.frame raises).
+_DECOMPRESS_ERRORS = (EOFError, OSError, RuntimeError, zlib.error, zstandard.ZstdError)
 _EVENTS_RE = re.compile(r"^events_(\d+)_")
 
 
@@ -57,25 +61,31 @@ class EventStream:
     def __init__(self, paths: Sequence[Path]):
         self.paths = [Path(p) for p in paths]
         self.malformed_lines = 0
+        self.truncated = False
         self.in_progress = any(p.name.endswith(_INPROGRESS) for p in self.paths)
 
     def __iter__(self) -> Iterator[dict]:
         for path in self.paths:
             with _open(path) as f:
-                try:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            ev = orjson.loads(line)
-                        except orjson.JSONDecodeError:
-                            self.malformed_lines += 1
-                            continue
-                        if isinstance(ev, dict):
-                            yield ev
-                        else:
-                            self.malformed_lines += 1
-                except EOFError:
-                    # compressed stream cut off mid-way (e.g. in-progress log)
-                    self.malformed_lines += 1
+                lines = iter(f)
+                while True:
+                    try:
+                        line = next(lines)
+                    except StopIteration:
+                        break
+                    except _DECOMPRESS_ERRORS:
+                        # compressed stream cut off or corrupt (e.g. in-progress log)
+                        self.truncated = True
+                        break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = orjson.loads(line)
+                    except orjson.JSONDecodeError:
+                        self.malformed_lines += 1
+                        continue
+                    if isinstance(ev, dict):
+                        yield ev
+                    else:
+                        self.malformed_lines += 1
