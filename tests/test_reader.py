@@ -70,6 +70,5 @@ def test_truncated_compressed_stream_keeps_earlier_events(tmp_path, comp):
     s = EventStream([p])
     evs = list(s)
     assert 0 < len(evs) < len(b.events())
-    assert s.malformed_lines <= 1  # at most a cut final line, never a decompress error
-    if comp != "zstd":  # zstd stream_reader may end silently on truncation
-        assert s.truncated
+    assert s.malformed_lines == 0
+    assert s.truncated is True

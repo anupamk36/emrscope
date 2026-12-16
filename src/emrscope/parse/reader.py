@@ -37,6 +37,10 @@ def _base_name(path: Path) -> str:
     return name[: -len(_INPROGRESS)] if name.endswith(_INPROGRESS) else name
 
 
+def _is_compressed(path: Path) -> bool:
+    return _base_name(path).endswith((".gz", ".zstd", ".zst", ".lz4"))
+
+
 def _open(path: Path) -> IO[bytes]:
     name = _base_name(path)
     if name.endswith(".snappy"):
@@ -66,6 +70,7 @@ class EventStream:
 
     def __iter__(self) -> Iterator[dict]:
         for path in self.paths:
+            compressed = _is_compressed(path)
             with _open(path) as f:
                 lines = iter(f)
                 while True:
@@ -77,6 +82,17 @@ class EventStream:
                         # compressed stream cut off or corrupt (e.g. in-progress log)
                         self.truncated = True
                         break
+                    if compressed and line.strip() and not line.endswith(b"\n"):
+                        # Spark newline-terminates every event, so an unterminated
+                        # final line in a compressed log means the log was cut off.
+                        self.truncated = True
+                        try:
+                            ev = orjson.loads(line)
+                        except orjson.JSONDecodeError:
+                            continue
+                        if isinstance(ev, dict):
+                            yield ev
+                        continue
                     line = line.strip()
                     if not line:
                         continue
