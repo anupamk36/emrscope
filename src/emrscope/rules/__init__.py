@@ -1,2 +1,2 @@
 """Importing this package registers every rule module."""
-from . import base, resource, skew  # noqa: F401
+from . import base, config_lint, resource, skew, sqlplan  # noqa: F401

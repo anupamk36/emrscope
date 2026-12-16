@@ -74,6 +74,9 @@ class RuleSpec:
 
 REGISTRY: list[RuleSpec] = []
 
+# When the key rule fires, the listed rules are dropped as redundant.
+SUPPRESSES: dict[str, set[str]] = {"R006": {"C005"}}
+
 
 def rule(id: str, category: str, needs_db: bool = True) -> Callable[[RuleFn], RuleFn]:
     def deco(fn: RuleFn) -> RuleFn:
@@ -98,4 +101,7 @@ def run_rules(ctx: AnalysisContext) -> tuple[list[Finding], list[str]]:
             findings.extend(spec.fn(ctx))
         except Exception as e:  # noqa: BLE001 - one bad rule must not stop the rest
             errors.append(f"{spec.id}: {type(e).__name__}: {e}")
+    fired = {f.rule_id for f in findings}
+    drop = set().union(*(SUPPRESSES[r] for r in fired if r in SUPPRESSES))
+    findings = [f for f in findings if f.rule_id not in drop]
     return _sorted(findings), errors

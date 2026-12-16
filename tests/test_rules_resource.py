@@ -93,7 +93,9 @@ def test_needs_db_skipped_without_db(tmp_path):
     b = EventLogBuilder().executor("1", 4, 0).end(1)
     ctx = ctx_from(b, tmp_path)
     ctx.db = None
-    assert run_rules(ctx) == ([], [])
+    findings, errors = run_rules(ctx)
+    no_db = {s.id for s in base.REGISTRY if not s.needs_db}
+    assert errors == [] and {f.rule_id for f in findings} <= no_db
 
 
 def test_failing_rule_does_not_stop_others(tmp_path, monkeypatch):
