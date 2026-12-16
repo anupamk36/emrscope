@@ -1,0 +1,25 @@
+[project]
+name = "emrscope"
+version = "0.1.0"
+description = "Analyse AWS EMR Spark runs"
+requires-python = ">=3.11"
+dependencies = [
+    "boto3", "duckdb", "pyarrow", "orjson", "zstandard", "lz4",
+    "typer", "rich", "pyyaml", "requests",
+]
+
+[project.scripts]
+emrscope = "emrscope.cli:app"
+
+[dependency-groups]
+dev = ["pytest", "moto[s3]"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/emrscope"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
