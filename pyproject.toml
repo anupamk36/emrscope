@@ -20,6 +20,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/emrscope"]
+# The built SPA is gitignored; artifacts puts it in the wheel anyway (run `make ui-build` first).
+artifacts = ["src/emrscope/web/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

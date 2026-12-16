@@ -9,3 +9,5 @@ node_modules/
 *.duckdb
 .env
 .superpowers/
+# Built SPA (make ui-build); shipped in the wheel via hatch artifacts
+src/emrscope/web/
