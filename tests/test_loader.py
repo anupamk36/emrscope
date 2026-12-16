@@ -164,3 +164,33 @@ def test_crash_leaves_no_db_or_tmp(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         _load(tmp_path, EventLogBuilder().raw(_task_end()).end(1))
     assert not (tmp_path / "e.duckdb").exists() and not (tmp_path / "e.duckdb.tmp").exists()
+
+
+def test_string_numerics_become_null_or_sum(tmp_path):
+    ev = _task_end()
+    ev["Task Metrics"]["Executor CPU Time"] = "abc"
+    ev["Task Metrics"]["Shuffle Read Metrics"]["Remote Bytes Read"] = "5"
+    ev["Task Executor Metrics"] = {"JVMHeapMemory": "oops", "JVMOffHeapMemory": 7}
+    b = (EventLogBuilder().stage_executor_metrics("1", 0, jvm_heap=100, jvm_offheap=1)
+         .raw(ev).end(1))
+    db = open_db(_load(tmp_path, b).db_path)
+    assert db.execute("select cpu_ns, shuffle_read_bytes from tasks").fetchone() == (None, 28)
+    assert db.execute("select jvm_heap_peak, jvm_offheap_peak from executor_peaks").fetchone() == (100, 7)
+
+
+def test_bad_id_event_skipped_and_counted(tmp_path):
+    ev = _task_end(**{"Stage ID": [1]})
+    ev2 = _task_end()
+    ev2["Task Info"] = {**ev2["Task Info"], "Executor ID": ["x"]}
+    b = (EventLogBuilder().raw({"Event": "SparkListenerJobStart", "Job ID": [1]})
+         .raw(ev2).raw(_task_end()).end(1))
+    r = _load(tmp_path, b)
+    assert r.bad_events == 2 and r.complete
+    assert open_db(r.db_path).execute("select count(*) from tasks").fetchone()[0] == 1
+
+
+def test_false_strings_are_false(tmp_path):
+    ev = _task_end()
+    ev["Task Info"] = {**ev["Task Info"], "Failed": "false", "Killed": "0"}
+    db = open_db(_load(tmp_path, EventLogBuilder().raw(ev).end(1)).db_path)
+    assert db.execute("select failed, killed from tasks").fetchone() == (False, False)

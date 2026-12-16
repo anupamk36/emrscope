@@ -27,6 +27,7 @@ class LoadResult:
     event_count: int
     unknown_events: int
     malformed_lines: int
+    bad_events: int = 0
 
 
 def open_db(db_path: Path) -> duckdb.DuckDBPyConnection:
@@ -53,7 +54,28 @@ def _to_str(v):
 
 
 def _to_bool(v):
-    return None if v is None else bool(v)
+    if v is None:
+        return None
+    if isinstance(v, str):
+        low = v.strip().lower()
+        if low in ("false", "0", "no", ""):
+            return False
+        return True
+    return bool(v)
+
+
+def _req_id(v):
+    """Hashable integer ID; anything else rejects the event."""
+    i = _to_int(v)
+    if i is None:
+        raise ValueError(f"bad id {v!r}")
+    return i
+
+
+def _exec_id(v):
+    if v is None or isinstance(v, (list, dict)):
+        raise TypeError("bad executor id")
+    return str(v)
 
 
 def _coerce(value, arrow_type):
@@ -97,9 +119,9 @@ def _walk_plan(node, out: list[tuple[str, str]]) -> None:
 def _bump_peak(peaks: dict, exec_id, metrics) -> None:
     if exec_id is None or not isinstance(metrics, dict):
         return
-    cur = peaks.setdefault(str(exec_id), [None, None])
+    cur = peaks.setdefault(_exec_id(exec_id), [None, None])
     for i, key in enumerate(("JVMHeapMemory", "JVMOffHeapMemory")):
-        v = metrics.get(key)
+        v = _to_int(metrics.get(key))
         if v is not None and (cur[i] is None or v > cur[i]):
             cur[i] = v
 
@@ -121,7 +143,7 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
     plan_nodes: list[tuple] = []
     peaks: dict[str, list] = {}
     task_rows: list[tuple] = []
-    event_count = unknown = 0
+    event_count = unknown = bad_events = 0
     app_end_seen = is_streaming = False
 
     con = duckdb.connect(str(tmp))
@@ -139,98 +161,101 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
                 is_streaming = True
             short = name.rsplit(".", 1)[-1]
 
-            if short == "SparkListenerLogStart":
-                app["spark_version"] = ev.get("Spark Version")
-            elif short == "SparkListenerApplicationStart":
-                app.update(app_id=ev.get("App ID"), app_name=ev.get("App Name"),
-                           user_name=ev.get("User"), start_ms=ev.get("Timestamp"))
-            elif short == "SparkListenerApplicationEnd":
-                app["end_ms"] = ev.get("Timestamp")
-                app_end_seen = True
-            elif short == "SparkListenerEnvironmentUpdate":
-                for k, v in (ev.get("Spark Properties") or {}).items():
-                    env[k] = v
-            elif short == "SparkListenerExecutorAdded":
-                eid = str(ev.get("Executor ID"))
-                info = ev.get("Executor Info") or {}
-                executors[eid] = dict(host=info.get("Host"), cores=info.get("Total Cores"),
-                                      added_ms=ev.get("Timestamp"), removed_ms=None,
-                                      removed_reason=None)
-            elif short == "SparkListenerExecutorRemoved":
-                eid = str(ev.get("Executor ID"))
-                e = executors.setdefault(eid, dict(host=None, cores=None, added_ms=None))
-                e["removed_ms"] = ev.get("Timestamp")
-                e["removed_reason"] = ev.get("Removed Reason")
-            elif short == "SparkListenerJobStart":
-                jobs[ev.get("Job ID")] = dict(submit_ms=ev.get("Submission Time"),
-                                              end_ms=None, succeeded=None)
-            elif short == "SparkListenerJobEnd":
-                j = jobs.setdefault(ev.get("Job ID"), dict(submit_ms=None))
-                j["end_ms"] = ev.get("Completion Time")
-                res = _get(ev, "Job Result", "Result")
-                j["succeeded"] = None if res is None else res == "JobSucceeded"
-            elif short in ("SparkListenerStageSubmitted", "SparkListenerStageCompleted"):
-                si = ev.get("Stage Info") or {}
-                key = (si.get("Stage ID"), si.get("Stage Attempt ID"))
-                s = stages.setdefault(key, dict(name=None, num_tasks=None, submit_ms=None,
-                                                complete_ms=None, failure_reason=None))
-                s["name"] = si.get("Stage Name", s["name"])
-                s["num_tasks"] = si.get("Number of Tasks", s["num_tasks"])
-                s["submit_ms"] = si.get("Submission Time", s["submit_ms"])
-                if short.endswith("Completed"):
-                    s["complete_ms"] = si.get("Completion Time")
-                    s["failure_reason"] = si.get("Failure Reason")
-            elif short == "SparkListenerTaskEnd":
-                ti = ev.get("Task Info") or {}
-                tm = ev.get("Task Metrics") or {}
-                sr = tm.get("Shuffle Read Metrics") or {}
-                remote, local = sr.get("Remote Bytes Read"), sr.get("Local Bytes Read")
-                sread = None if remote is None and local is None else (remote or 0) + (local or 0)
-                cpu = tm.get("Executor CPU Time")
-                task_rows.append((
-                    ev.get("Stage ID"), ev.get("Stage Attempt ID"), ti.get("Task ID"),
-                    ti.get("Index"), ti.get("Attempt"),
-                    None if ti.get("Executor ID") is None else str(ti.get("Executor ID")),
-                    ti.get("Launch Time"), ti.get("Finish Time"),
-                    ti.get("Failed"), ti.get("Killed"),
-                    _get(ev, "Task End Reason", "Reason"),
-                    tm.get("Executor Run Time"),
-                    cpu if cpu is not None and cpu >= 0 else None,
-                    tm.get("JVM GC Time"), tm.get("Result Size"),
-                    _get(tm, "Input Metrics", "Bytes Read"),
-                    _get(tm, "Output Metrics", "Bytes Written"),
-                    sread, sr.get("Fetch Wait Time"),
-                    _get(tm, "Shuffle Write Metrics", "Shuffle Bytes Written"),
-                    tm.get("Memory Bytes Spilled"), tm.get("Disk Bytes Spilled"),
-                    tm.get("Peak Execution Memory"),
-                ))
-                _bump_peak(peaks, ti.get("Executor ID"), ev.get("Task Executor Metrics"))
-                if len(task_rows) >= batch_size:
-                    _flush(con, "tasks", task_rows)
-            elif short == "SparkListenerStageExecutorMetrics":
-                _bump_peak(peaks, ev.get("Executor ID"), ev.get("Executor Metrics"))
-            elif short == _SQL_START:
-                xid = ev.get("executionId")
-                sql_exec[xid] = dict(description=ev.get("description"), start_ms=ev.get("time"),
-                                     end_ms=None, physical_plan=ev.get("physicalPlanDescription"))
-                nodes: list[tuple] = []
-                _walk_plan(ev.get("sparkPlanInfo"), nodes)
-                plan_nodes.extend((xid, n, s) for n, s in nodes)
-            elif short == _SQL_END:
-                x = sql_exec.setdefault(ev.get("executionId"), dict(
-                    description=None, start_ms=None, physical_plan=None))
-                x["end_ms"] = ev.get("time")
-            elif short in ("SparkListenerTaskStart", "SparkListenerBlockManagerAdded",
-                           "SparkListenerBlockManagerRemoved", "SparkListenerExecutorMetricsUpdate",
-                           "SparkListenerUnpersistRDD", "SparkListenerResourceProfileAdded",
-                           "SparkListenerExecutorBlacklisted", "SparkListenerExecutorExcluded",
-                           "SparkListenerExecutorUnblacklisted", "SparkListenerExecutorUnexcluded",
-                           "SparkListenerNodeBlacklisted", "SparkListenerNodeExcluded",
-                           "SparkListenerNodeUnblacklisted", "SparkListenerNodeUnexcluded",
-                           "SparkListenerSpeculativeTaskSubmitted", "SparkListenerTaskGettingResult"):
-                pass  # known, deliberately not stored
-            else:
-                unknown += 1
+            try:
+                if short == "SparkListenerLogStart":
+                    app["spark_version"] = ev.get("Spark Version")
+                elif short == "SparkListenerApplicationStart":
+                    app.update(app_id=ev.get("App ID"), app_name=ev.get("App Name"),
+                               user_name=ev.get("User"), start_ms=ev.get("Timestamp"))
+                elif short == "SparkListenerApplicationEnd":
+                    app["end_ms"] = ev.get("Timestamp")
+                    app_end_seen = True
+                elif short == "SparkListenerEnvironmentUpdate":
+                    for k, v in (ev.get("Spark Properties") or {}).items():
+                        env[k] = v
+                elif short == "SparkListenerExecutorAdded":
+                    eid = _exec_id(ev.get("Executor ID"))
+                    info = ev.get("Executor Info") or {}
+                    executors[eid] = dict(host=info.get("Host"), cores=info.get("Total Cores"),
+                                          added_ms=ev.get("Timestamp"), removed_ms=None,
+                                          removed_reason=None)
+                elif short == "SparkListenerExecutorRemoved":
+                    eid = _exec_id(ev.get("Executor ID"))
+                    e = executors.setdefault(eid, dict(host=None, cores=None, added_ms=None))
+                    e["removed_ms"] = ev.get("Timestamp")
+                    e["removed_reason"] = ev.get("Removed Reason")
+                elif short == "SparkListenerJobStart":
+                    jobs[_req_id(ev.get("Job ID"))] = dict(submit_ms=ev.get("Submission Time"),
+                                                  end_ms=None, succeeded=None)
+                elif short == "SparkListenerJobEnd":
+                    j = jobs.setdefault(_req_id(ev.get("Job ID")), dict(submit_ms=None))
+                    j["end_ms"] = ev.get("Completion Time")
+                    res = _get(ev, "Job Result", "Result")
+                    j["succeeded"] = None if res is None else res == "JobSucceeded"
+                elif short in ("SparkListenerStageSubmitted", "SparkListenerStageCompleted"):
+                    si = ev.get("Stage Info") or {}
+                    key = (_req_id(si.get("Stage ID")), _to_int(si.get("Stage Attempt ID")))
+                    s = stages.setdefault(key, dict(name=None, num_tasks=None, submit_ms=None,
+                                                    complete_ms=None, failure_reason=None))
+                    s["name"] = si.get("Stage Name", s["name"])
+                    s["num_tasks"] = si.get("Number of Tasks", s["num_tasks"])
+                    s["submit_ms"] = si.get("Submission Time", s["submit_ms"])
+                    if short.endswith("Completed"):
+                        s["complete_ms"] = si.get("Completion Time")
+                        s["failure_reason"] = si.get("Failure Reason")
+                elif short == "SparkListenerTaskEnd":
+                    ti = ev.get("Task Info") or {}
+                    tm = ev.get("Task Metrics") or {}
+                    sr = tm.get("Shuffle Read Metrics") or {}
+                    remote, local = _to_int(sr.get("Remote Bytes Read")), _to_int(sr.get("Local Bytes Read"))
+                    sread = None if remote is None and local is None else (remote or 0) + (local or 0)
+                    cpu = _to_int(tm.get("Executor CPU Time"))
+                    task_rows.append((
+                        ev.get("Stage ID"), ev.get("Stage Attempt ID"), ti.get("Task ID"),
+                        ti.get("Index"), ti.get("Attempt"),
+                        None if ti.get("Executor ID") is None else _exec_id(ti.get("Executor ID")),
+                        ti.get("Launch Time"), ti.get("Finish Time"),
+                        ti.get("Failed"), ti.get("Killed"),
+                        _get(ev, "Task End Reason", "Reason"),
+                        tm.get("Executor Run Time"),
+                        cpu if cpu is not None and cpu >= 0 else None,
+                        tm.get("JVM GC Time"), tm.get("Result Size"),
+                        _get(tm, "Input Metrics", "Bytes Read"),
+                        _get(tm, "Output Metrics", "Bytes Written"),
+                        sread, sr.get("Fetch Wait Time"),
+                        _get(tm, "Shuffle Write Metrics", "Shuffle Bytes Written"),
+                        tm.get("Memory Bytes Spilled"), tm.get("Disk Bytes Spilled"),
+                        tm.get("Peak Execution Memory"),
+                    ))
+                    _bump_peak(peaks, ti.get("Executor ID"), ev.get("Task Executor Metrics"))
+                    if len(task_rows) >= batch_size:
+                        _flush(con, "tasks", task_rows)
+                elif short == "SparkListenerStageExecutorMetrics":
+                    _bump_peak(peaks, ev.get("Executor ID"), ev.get("Executor Metrics"))
+                elif short == _SQL_START:
+                    xid = _req_id(ev.get("executionId"))
+                    sql_exec[xid] = dict(description=ev.get("description"), start_ms=ev.get("time"),
+                                         end_ms=None, physical_plan=ev.get("physicalPlanDescription"))
+                    nodes: list[tuple] = []
+                    _walk_plan(ev.get("sparkPlanInfo"), nodes)
+                    plan_nodes.extend((xid, n, s) for n, s in nodes)
+                elif short == _SQL_END:
+                    x = sql_exec.setdefault(_req_id(ev.get("executionId")), dict(
+                        description=None, start_ms=None, physical_plan=None))
+                    x["end_ms"] = ev.get("time")
+                elif short in ("SparkListenerTaskStart", "SparkListenerBlockManagerAdded",
+                               "SparkListenerBlockManagerRemoved", "SparkListenerExecutorMetricsUpdate",
+                               "SparkListenerUnpersistRDD", "SparkListenerResourceProfileAdded",
+                               "SparkListenerExecutorBlacklisted", "SparkListenerExecutorExcluded",
+                               "SparkListenerExecutorUnblacklisted", "SparkListenerExecutorUnexcluded",
+                               "SparkListenerNodeBlacklisted", "SparkListenerNodeExcluded",
+                               "SparkListenerNodeUnblacklisted", "SparkListenerNodeUnexcluded",
+                               "SparkListenerSpeculativeTaskSubmitted", "SparkListenerTaskGettingResult"):
+                    pass  # known, deliberately not stored
+                else:
+                    unknown += 1
+            except (TypeError, ValueError, KeyError, AttributeError):
+                bad_events += 1
 
         _flush(con, "tasks", task_rows)
         small = {
@@ -265,5 +290,5 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
         spark_version=app.get("spark_version"),
         complete=app_end_seen and not stream.in_progress and not stream.truncated,
         is_streaming=is_streaming, event_count=event_count, unknown_events=unknown,
-        malformed_lines=stream.malformed_lines,
+        malformed_lines=stream.malformed_lines, bad_events=bad_events,
     )
