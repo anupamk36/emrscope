@@ -741,6 +741,77 @@ No new code unless defects are found. Fix any defects TDD-style in the owning ta
 
 ---
 
+### Task 19: Visual diagnosis — finding charts, run timeline, Jobs/Stages/Executors tabs, stage drill-down
+
+User request (2026-12-16): "add charts and graphs and make the diagnosis visual". The layout sketched with the user was approved as-is. Data source (user decision): **save small summary tables with each result; query per-task detail on demand from the cached `events.duckdb`**. When the cache is gone, the drill-down says "Re-analyse to see task detail". Before writing any chart code, load the `dataviz` skill and follow it.
+
+**Files:**
+- Create `src/emrscope/summaries.py` and `src/emrscope/api/drilldown.py`.
+- Create these frontend files: `components/HealthTiles.tsx`, `components/DiagnosisCard.tsx`, `charts/finding/*.tsx` (one small chart per evidence shape), `charts/RunTimeline.tsx`, `components/tabs/{JobsTab,StagesTab,ExecutorsTab}.tsx`, `components/StageDrilldown.tsx`.
+- Modify:
+  - `parse/schema.py` and `parse/loader.py`: add a `job_stages(job_id, stage_id)` table, filled from the `Stage IDs` field of `SparkListenerJobStart`.
+  - `analyze.py`: compute the summaries when a DB is present.
+  - `AnalysisResult` gains `summaries: dict`, with default `{}`.
+  - `report.py` `to_json` includes it.
+  - `api/app.py`: new routes.
+  - `frontend/src/{types,api}.ts` and `RunReport.tsx`.
+- Tests: `tests/test_summaries.py`, `tests/test_drilldown.py`, plus vitest specs for DiagnosisCard, StagesTab and StageDrilldown.
+
+**Interfaces:**
+- `summaries(con) -> dict`. It runs in `analyze()` after the load, so a run's summaries come from its own DB. Every query uses a full `order by`, so the output is deterministic. It returns these keys:
+  - `health`:
+    `{duration_ms, jobs, stages, tasks, failed_tasks, executors_peak, cpu_efficiency, slot_utilisation, gc_ratio, spill_bytes, shuffle_read_bytes, input_bytes}`.
+    Reuse the same formulas R003, R004 and R005 use, so the tiles match the findings.
+  - `jobs`: one row per job:
+    `{job_id, submit_ms, end_ms, duration_ms, succeeded, stage_ids:[…], tasks, failed_tasks}`.
+  - `stages`: one row per stage, latest attempt only:
+    `{stage_id, attempt, name, submit_ms, complete_ms, duration_ms, tasks, failed_tasks, input_bytes, output_bytes, shuffle_read_bytes, shuffle_write_bytes, spill_bytes (memory+disk), gc_ratio, cpu_efficiency, median_task_ms, max_task_ms, skew_ratio (max/median, null if median 0)}`.
+  - `executors`: one row per executor:
+    `{executor_id, host, cores, added_ms, removed_ms, removed_reason, tasks, failed_tasks, task_ms, gc_ms, cpu_efficiency, shuffle_read_bytes, shuffle_write_bytes, jvm_heap_peak, executor_memory_mb}`.
+    `executor_memory_mb` comes from `spark.executor.memory` in `env_config`.
+  - **Size cap:** at most 2,000 stage rows and 2,000 executor rows. When a list is cut, set `truncated: true` beside it.
+- Drill-down routes. All of them follow the Task 16 path-safety and Host rules (and the custom-header rule, if the fix wave added one). They return 404 `{"error": "Re-analyse to see task detail"}` when `events.duckdb` is missing.
+  - `GET /api/results/{run_key}/stages/{stage_id}` returns:
+    - `histogram`: 30 bins of `run_ms`, shaped `{bins: [{lo, hi, count}]}`;
+    - `scatter`: at most 2,000 points `{run_ms, input_or_shuffle_bytes}`, deterministic sample (every k-th task by task_id), plus `sampled: bool`;
+    - `slowest`: the 20 slowest tasks `{task_id, index, attempt, executor_id, host, run_ms, gc_ms, input_bytes, shuffle_read_bytes, shuffle_write_bytes, spill_bytes, failed, end_reason}`.
+  - All aggregation happens in DuckDB. Never fetch all task rows into Python.
+- **Finding charts.** Each finding card draws a chart from its own `evidence` (plus `summaries` where needed). The mapping lives in `DiagnosisCard` (rule → chart). When a rule has no mapping, or its evidence is missing, the card shows text only. Mapping:
+  - S001, S002, S004: the stage's task-time spread, median against max, highlighted.
+  - R006, C006: bars of tasks against slots.
+  - R001, R002: bars of allocated against peak heap.
+  - R003: a stacked bar of CPU against other time.
+  - R005, S005: the per-stage GC or spill bar from `summaries.stages`.
+  - T001: the timeline, with idle gaps shaded.
+  - F002, F001: result size per stage, with a limit line at `spark.driver.maxResultSize`.
+  - K001, K002: executor count against requested over time.
+  - Q001, Q003: a text-only SQL card that lists the execution ids.
+- **Run timeline:** job and stage bars across the run, with the executor-count step line underneath on the same time axis, as two aligned charts. Driver-only gaps, which are the intervals with no running task, are shaded.
+- **Tabs:**
+  - Jobs and Stages are sortable tables with an inline duration bar. Clicking a stage opens `StageDrilldown`.
+  - Executors shows a table plus two small multiples: peak heap against allocated, and task time against GC.
+- In reduced mode (`summaries == {}`), hide the tabs, the timeline and the finding charts. The finding text stays.
+
+- [ ] **Step 1: Write failing tests.**
+  - `test_summaries_from_builder_log`: an EventLogBuilder log with 2 jobs and 3 stages, one of them skewed, and 2 executors. Assert the exact counts. Assert `job.stage_ids`, and `skew_ratio` for the skewed stage. Assert that the health `cpu_efficiency` equals R003's evidence.
+  - `test_summaries_deterministic_and_capped`.
+  - `test_job_stages_loaded`.
+  - `test_drilldown_histogram_scatter_slowest`. Use 5,000 tasks and assert:
+    - exactly 30 bins;
+    - at most 2,000 scatter points, with `sampled` set;
+    - the 20 slowest tasks, ordered by `run_ms` descending, then task_id.
+  - `test_drilldown_404_without_cache`.
+  - `test_drilldown_traversal_404`.
+  - vitest:
+    - DiagnosisCard renders the tasks-against-slots chart for R006 and is text-only for an unmapped rule;
+    - StagesTab sorts by duration, and clicking a stage calls the drill-down fetch;
+    - StageDrilldown shows "Re-analyse to see task detail" on a 404;
+    - in reduced mode, the tabs and charts are hidden.
+- [ ] **Step 2: Run them**, expect FAIL. **Step 3: Implement.** **Step 4: Run them**, expect PASS. Then run `make ui-build`, the full pytest and the full vitest suites. Also do a headless-browser screenshot check on a demo result, in light and dark mode.
+- [ ] **Step 5: Commit** `feat: visual diagnosis, run timeline, jobs/stages/executors tabs, stage drill-down`.
+
+---
+
 ## Self-review notes
 - Spec coverage for Phase 1: auth (T4), collect both platforms + S3-first + fallback (T8, T9, T9b, spike T1), parser (T5, T6), log scanner (T7), unified run model (T3), rule categories resource/skew/config/SQL/timeline/failure/contention (T10–T13), CLI and terminal/JSON report (T14, T15), doctor (T14), IAM template (T15), UI job browser + per-execution report (T16, T17).
 - Deferred by design to Phase 2+: cost and waste $, score, results store, history/fleet, `cluster` report, Serverless-vs-provisioned what-if, dashboard, AI.
