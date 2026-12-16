@@ -131,3 +131,48 @@ def test_driver_log_404_skips_one(tmp_path):
     c = _collector(s3=_S3({"emr-serverless/logs/Producer/applications/APP/jobs/RUN/SPARK_DRIVER/stderr.gz": nf}))
     got = c.download_driver_logs(c.describe(REF), tmp_path)
     assert [p.name for p in got] == ["stdout.gz"]
+
+
+def _collector_with(job, app):
+    emr = FakeClient({"get_job_run": job, "get_application": app})
+    return ServerlessCollector(None, clients={"emr-serverless": emr, "s3": None})
+
+
+def _mp(enabled):
+    return {"managedPersistenceMonitoringConfiguration": {"enabled": enabled}}
+
+
+def test_managed_persistence_from_job_run():
+    job, app = _load("serverless_get_job_run.json"), _load("serverless_get_application.json")
+    job["jobRun"]["configurationOverrides"]["monitoringConfiguration"].update(_mp(False))
+    app["application"]["monitoringConfiguration"] = _mp(True)
+    assert _collector_with(job, app).describe(REF).details["managed_persistence"] is False
+
+
+def test_managed_persistence_from_application_only():
+    job, app = _load("serverless_get_job_run.json"), _load("serverless_get_application.json")
+    app["application"]["monitoringConfiguration"] = _mp(False)
+    assert _collector_with(job, app).describe(REF).details["managed_persistence"] is False
+
+
+def test_managed_persistence_absent_is_none():
+    run = _collector().describe(REF)
+    assert run.details["managed_persistence"] is None
+
+
+def test_log_uri_from_application_only():
+    job, app = _load("serverless_get_job_run.json"), _load("serverless_get_application.json")
+    del job["jobRun"]["configurationOverrides"]["monitoringConfiguration"]
+    app["application"]["monitoringConfiguration"] = {
+        "s3MonitoringConfiguration": {"logUri": "s3://appbkt/logs"}}
+    run = _collector_with(job, app).describe(REF)
+    assert run.log_uri == "s3://appbkt/logs/"
+    assert run.event_log.uris == ["s3://appbkt/logs/applications/APP/jobs/RUN/sparklogs/"]
+    assert run.driver_log_uris[0] == "s3://appbkt/logs/applications/APP/jobs/RUN/SPARK_DRIVER/stderr.gz"
+
+
+def test_job_run_log_uri_wins_over_application():
+    job, app = _load("serverless_get_job_run.json"), _load("serverless_get_application.json")
+    app["application"]["monitoringConfiguration"] = {
+        "s3MonitoringConfiguration": {"logUri": "s3://appbkt/logs/"}}
+    assert _collector_with(job, app).describe(REF).log_uri == "s3://bkt/emr-serverless/logs/Producer/"

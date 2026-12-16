@@ -24,6 +24,15 @@ def _parse_dt(v) -> datetime | None:
     return _aware(datetime.fromisoformat(str(v).replace("Z", "+00:00")))
 
 
+def _monitoring(run_mon: dict, app_mon: dict, section: str, key: str):
+    """A monitoring setting from the job run, falling back to the application's default."""
+    for mon in (run_mon, app_mon):
+        v = (mon.get(section) or {}).get(key)
+        if v is not None and v != "":
+            return v
+    return None
+
+
 class ServerlessCollector:
     def __init__(self, session, clients: dict | None = None):
         self._profile = getattr(session, "profile_name", None) if session is not None else None
@@ -67,8 +76,11 @@ class ServerlessCollector:
         params = (jr.get("jobDriver") or {}).get("sparkSubmit", {}).get("sparkSubmitParameters")
         if params:
             conf.update(parse_spark_submit_args(params))
-        log_uri = ((overrides.get("monitoringConfiguration") or {})
-                   .get("s3MonitoringConfiguration") or {}).get("logUri")
+        run_mon = overrides.get("monitoringConfiguration") or {}
+        app_mon = app.get("monitoringConfiguration") or {}
+        log_uri = _monitoring(run_mon, app_mon, "s3MonitoringConfiguration", "logUri")
+        persistence = _monitoring(run_mon, app_mon, "managedPersistenceMonitoringConfiguration",
+                                  "enabled")
         event_log = None
         drivers: list[str] = []
         if log_uri:
@@ -95,6 +107,7 @@ class ServerlessCollector:
                 "auto_stop": app.get("autoStopConfiguration"),
                 "architecture": app.get("architecture"),
                 "duration_s": jr.get("totalExecutionDurationSeconds"),
+                "managed_persistence": persistence,
             },
             log_uri=log_uri,
             event_log=event_log,
