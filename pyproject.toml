@@ -12,7 +12,7 @@ dependencies = [
 emrscope = "emrscope.cli:app"
 
 [dependency-groups]
-dev = ["pytest", "moto[s3]", "httpx"]
+dev = ["pytest", "moto[s3]", "httpx2"]
 
 [build-system]
 requires = ["hatchling"]

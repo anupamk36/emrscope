@@ -66,3 +66,32 @@ def test_missing_profile(tmp_path, monkeypatch):
     assert str(e.value) == (
         "AWS profile 'nope' not found. Configure it with: aws configure sso --profile nope"
     )
+
+
+@pytest.mark.parametrize("raised,kind", [
+    (ClientError({"Error": {"Code": "ExpiredToken"}}, "ListClusters"), "expired"),
+    (TokenRetrievalError(provider="sso", error_msg="x"), "expired"),
+    (NoCredentialsError(), "no_credentials"),
+    (ClientError({"Error": {"Code": "AccessDeniedException"}}, "ListClusters"), "denied"),
+])
+def test_aws_errors_sets_kind(raised, kind):
+    with pytest.raises(AuthError) as e:
+        with aws_errors("dca"):
+            raise raised
+    assert e.value.kind == kind
+
+
+def test_missing_profile_kind(tmp_path, monkeypatch):
+    for name in ("config", "credentials"):
+        (tmp_path / name).write_text("")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    with pytest.raises(AuthError) as e:
+        make_session("nope", None)
+    assert e.value.kind == "profile_missing"
+
+
+def test_auth_error_default_kind():
+    e = AuthError("legacy message")
+    assert str(e) == "legacy message" and e.kind == "expired"

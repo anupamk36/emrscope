@@ -57,12 +57,18 @@ _SINCE_RE = re.compile(r"^(\d+)([dh])$")
 
 def parse_since(s: str) -> datetime:
     """Parse a look-back window, Nd (days) or Nh (hours), into a UTC cut-off time."""
+    invalid = ValueError(f"Invalid since value {s!r}: use Nd or Nh, for example 7d or 12h.")
     m = _SINCE_RE.match(s.strip())
-    if not m or int(m.group(1)) == 0:
-        raise ValueError(f"Invalid since value {s!r}: use Nd or Nh, for example 7d or 12h.")
-    n, unit = int(m.group(1)), m.group(2)
-    delta = timedelta(days=n) if unit == "d" else timedelta(hours=n)
-    return datetime.now(timezone.utc) - delta
+    if not m:
+        raise invalid
+    try:
+        n, unit = int(m.group(1)), m.group(2)
+        if n == 0:
+            raise invalid
+        delta = timedelta(days=n) if unit == "d" else timedelta(hours=n)
+        return datetime.now(timezone.utc) - delta
+    except (OverflowError, ValueError):  # too many digits, or a window before year 1
+        raise invalid from None
 
 
 @dataclass

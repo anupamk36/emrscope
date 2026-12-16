@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 import emrscope.api.app as api
 import emrscope.api.charts as charts
 import emrscope.cli as cli
+from emrscope.auth import AuthError
 from emrscope.api.charts import chart_data
 from emrscope.model import Platform, Run, RunRef, RunSummary
 from emrscope.parse.loader import load_event_log
@@ -169,14 +170,43 @@ def test_auth_error_is_401_with_hint(env):
     r = c.get("/api/runs", params={"profile": "dca", "platform": "provisioned"})
     assert r.status_code == 401
     assert r.json()["hint"] == "aws sso login --profile dca"
-    assert "expired" in r.json()["error"]
+    assert r.json()["kind"] == "expired" and "expired" in r.json()["error"]
     r = c.get("/api/runs", params={"platform": "provisioned"})
     assert r.status_code == 401 and r.json()["hint"] == "aws sso login"
-    # inside a job: status error with the same hint
+    # inside a job: status error with the same hint and kind
     job_id = c.post("/api/analyze", json={"ref": "j-ABC/s-XYZ", "profile": "dca"}).json()["job_id"]
     job = wait_job(c, job_id)
     assert job["status"] == "error" and job["hint"] == "aws sso login --profile dca"
+    assert job["kind"] == "expired"
     assert "expired" in job["error"] and job["run_key"] is None
+
+
+def test_access_denied_is_403_not_login(env):
+    env[Platform.PROVISIONED].fail = client_error("AccessDeniedException", "ListClusters")
+    c = env["client"]
+    r = c.get("/api/runs", params={"profile": "dca", "platform": "provisioned"})
+    assert r.status_code == 403
+    assert r.json()["kind"] == "denied" and r.json()["hint"] == "emrscope iam-policy"
+    assert "ListClusters" in r.json()["error"]
+    job_id = c.post("/api/analyze", json={"ref": "j-ABC/s-XYZ", "profile": "dca"}).json()["job_id"]
+    job = wait_job(c, job_id)
+    assert job["status"] == "error" and job["kind"] == "denied"
+    assert job["hint"] == "emrscope iam-policy"
+
+
+@pytest.mark.parametrize("kind,profile,status,hint", [
+    ("no_credentials", None, 401, "aws configure sso"),
+    ("profile_missing", "dca", 401, "aws configure sso --profile dca"),
+])
+def test_setup_auth_errors_hint_configure(env, monkeypatch, kind, profile, status, hint):
+    def failing(p, region):
+        raise AuthError("setup problem", kind=kind)
+
+    monkeypatch.setattr(api, "make_session", failing)
+    params = {"platform": "provisioned", **({"profile": profile} if profile else {})}
+    r = env["client"].get("/api/runs", params=params)
+    assert r.status_code == status
+    assert r.json() == {"error": "setup problem", "hint": hint, "kind": kind}
 
 
 def build_db(cache_dir, n_tasks=1200):
@@ -275,7 +305,8 @@ def test_analyze_bad_input_400(env, body, needle):
 
 def test_runs_bad_input_400(env):
     c = env["client"]
-    for params in ({"since": "7w"}, {"since": "0d"}, {"profile": "nope"},
+    for params in ({"since": "7w"}, {"since": "0d"}, {"since": "1000000d"},
+                   {"since": "99999999999999999999h"}, {"profile": "nope"},
                    {"name": "("}, {"platform": "mainframe"}):
         r = c.get("/api/runs", params=params)
         assert r.status_code == 400, params

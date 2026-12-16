@@ -142,6 +142,22 @@ def test_bad_since_exit_1(fakes):
     assert fakes["sessions"] == []
 
 
+@pytest.mark.parametrize("since", ["1000000d", "99999999999999999999h"])
+def test_overflowing_since_exit_1(fakes, since):
+    result = runner.invoke(cli.app, ["runs", "list", "--since", since])
+    assert result.exit_code == 1
+    assert f"Invalid --since '{since}'" in result.stderr
+    assert "Traceback" not in result.output
+    assert fakes["sessions"] == []
+
+
+def test_access_denied_exit_2(fakes):
+    fakes[Platform.PROVISIONED].fail = client_error("AccessDenied")
+    result = runner.invoke(cli.app, ["analyze", "j-ABC/s-XYZ", "--profile", "dca"])
+    assert result.exit_code == 2
+    assert "emrscope iam-policy" in result.stderr
+
+
 def test_latest_picks_newest(fakes):
     fakes[Platform.PROVISIONED].runs = [
         RunSummary(PREF, "prod-a", "COMPLETED", T0),

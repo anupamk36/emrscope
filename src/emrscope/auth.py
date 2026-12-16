@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import boto3
 from botocore.exceptions import (
@@ -23,8 +23,19 @@ _EXPIRED_CODES = {
 _DENIED_CODES = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
 
 
+AuthKind = Literal["expired", "denied", "no_credentials", "profile_missing"]
+
+
 class AuthError(Exception):
-    """User-facing authentication/authorisation problem; str() is the message."""
+    """User-facing authentication/authorisation problem; str() is the message.
+
+    kind says what went wrong, so callers can tell a re-login (expired) from a missing
+    permission (denied) or missing setup (no_credentials, profile_missing).
+    """
+
+    def __init__(self, message: str = "", kind: AuthKind = "expired"):
+        super().__init__(message)
+        self.kind: AuthKind = kind
 
 
 class CallerIdentity(NamedTuple):
@@ -38,7 +49,8 @@ def make_session(profile: str | None, region: str | None) -> boto3.Session:
     except ProfileNotFound:
         raise AuthError(
             f"AWS profile '{profile}' not found. "
-            f"Configure it with: aws configure sso --profile {profile}"
+            f"Configure it with: aws configure sso --profile {profile}",
+            kind="profile_missing",
         ) from None
 
 
@@ -53,9 +65,10 @@ def _expired(profile: str | None) -> AuthError:
     if profile:
         return AuthError(
             f"AWS credentials for profile '{profile}' have expired. "
-            f"Run: aws sso login --profile {profile}"
+            f"Run: aws sso login --profile {profile}",
+            kind="expired",
         )
-    return AuthError("AWS credentials have expired. Run: aws sso login")
+    return AuthError("AWS credentials have expired. Run: aws sso login", kind="expired")
 
 
 @contextmanager
@@ -67,7 +80,8 @@ def aws_errors(profile: str | None):
     except NoCredentialsError:
         raise AuthError(
             "No AWS credentials found. Configure an SSO profile with "
-            "`aws configure sso` and pass --profile."
+            "`aws configure sso` and pass --profile.",
+            kind="no_credentials",
         ) from None
     except ClientError as e:
         code = e.response.get("Error", {}).get("Code", "")
@@ -76,6 +90,7 @@ def aws_errors(profile: str | None):
         if code in _DENIED_CODES:
             raise AuthError(
                 f"Access denied for {e.operation_name}. "
-                "See `emrscope iam-policy` for required permissions."
+                "See `emrscope iam-policy` for required permissions.",
+                kind="denied",
             ) from None
         raise

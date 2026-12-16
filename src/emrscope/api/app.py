@@ -46,15 +46,17 @@ _ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 
 class ApiError(Exception):
-    """An error response: {"error": ..., "hint": ...} with the given HTTP status."""
+    """An error response: {"error", "hint", "kind"} with the given HTTP status."""
 
-    def __init__(self, status: int, error: str, hint: str | None = None):
+    def __init__(self, status: int, error: str, hint: str | None = None,
+                 kind: str | None = None):
         super().__init__(error)
-        self.status, self.error, self.hint = status, error, hint
+        self.status, self.error, self.hint, self.kind = status, error, hint, kind
 
 
-def _error(status: int, error: str, hint: str | None = None) -> JSONResponse:
-    return JSONResponse({"error": error, "hint": hint}, status_code=status)
+def _error(status: int, error: str, hint: str | None = None,
+           kind: str | None = None) -> JSONResponse:
+    return JSONResponse({"error": error, "hint": hint, "kind": kind}, status_code=status)
 
 
 def _one_line(e: BaseException) -> str:
@@ -63,18 +65,30 @@ def _one_line(e: BaseException) -> str:
     return redact_text(msg)[:_MAX_MSG]
 
 
-def _hint(profile: str | None) -> str:
-    return f"aws sso login --profile {profile}" if profile else "aws sso login"
+def _auth_status_hint(e: AuthError, profile: str | None) -> tuple[int, str]:
+    """HTTP status and fix hint for an AuthError: 403 for a missing permission, else 401."""
+    if e.kind == "denied":
+        return 403, "emrscope iam-policy"
+    if e.kind == "expired":
+        return 401, f"aws sso login --profile {profile}" if profile else "aws sso login"
+    if e.kind == "profile_missing" and profile:
+        return 401, f"aws configure sso --profile {profile}"
+    return 401, "aws configure sso"
+
+
+def _auth_api_error(e: AuthError, profile: str | None) -> ApiError:
+    status, hint = _auth_status_hint(e, profile)
+    return ApiError(status, redact_text(str(e)), hint, e.kind)
 
 
 @contextmanager
 def _aws(profile: str | None) -> Iterator[None]:
-    """AWS failures as API errors: AuthError 401 with a login hint, other AWS errors 502."""
+    """AWS failures as API errors: AuthError 401/403 with a fix hint, other AWS errors 502."""
     try:
         with aws_errors(profile):
             yield
     except AuthError as e:
-        raise ApiError(401, redact_text(str(e)), _hint(profile)) from None
+        raise _auth_api_error(e, profile) from None
     except (ClientError, BotoCoreError) as e:
         raise ApiError(502, _one_line(e)) from None
 
@@ -128,6 +142,7 @@ class _Job:
     run_key: str | None = None
     error: str | None = None
     hint: str | None = None
+    kind: str | None = None
 
 
 class _Jobs:
@@ -160,16 +175,18 @@ class _Jobs:
                 return None
             return {"job_id": job.job_id, "ref": job.ref, "status": job.status,
                     "progress": list(job.progress), "run_key": job.run_key,
-                    "error": job.error, "hint": job.hint}
+                    "error": job.error, "hint": job.hint, "kind": job.kind}
 
     def _progress(self, job: _Job, msg: str) -> None:
         with self._lock:
             job.progress.append(redact_text(str(msg)))
 
     def _finish(self, job: _Job, status: Literal["done", "error"], run_key: str | None = None,
-                error: str | None = None, hint: str | None = None) -> None:
+                error: str | None = None, hint: str | None = None,
+                kind: str | None = None) -> None:
         with self._lock:
-            job.status, job.run_key, job.error, job.hint = status, run_key, error, hint
+            job.status, job.run_key = status, run_key
+            job.error, job.hint, job.kind = error, hint, kind
 
     def _run(self, job: _Job, ref: RunRef, profile: str | None, region: str | None,
              refresh: bool) -> None:
@@ -183,7 +200,8 @@ class _Jobs:
                              cache_dir, refresh=refresh,
                              progress=lambda m: self._progress(job, m))
         except AuthError as e:
-            self._finish(job, "error", error=redact_text(str(e)), hint=_hint(profile))
+            err = _auth_api_error(e, profile)
+            self._finish(job, "error", error=err.error, hint=err.hint, kind=err.kind)
         except Exception as e:  # noqa: BLE001 - a job reports its failure, it never raises
             self._finish(job, "error", error=_one_line(e))
         else:
@@ -223,11 +241,12 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
 
     @app.exception_handler(ApiError)
     async def _api_error(_req: Request, e: ApiError) -> JSONResponse:
-        return _error(e.status, e.error, e.hint)
+        return _error(e.status, e.error, e.hint, e.kind)
 
     @app.exception_handler(AuthError)
     async def _auth_error(_req: Request, e: AuthError) -> JSONResponse:
-        return _error(401, redact_text(str(e)), _hint(None))
+        err = _auth_api_error(e, None)
+        return _error(err.status, err.error, err.hint, err.kind)
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(_req: Request, e: RequestValidationError) -> JSONResponse:
