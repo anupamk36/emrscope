@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from ..redact import redact_text
 from ..units import fmt_duration
 from .base import AnalysisContext, Finding, Severity, rule
+from .metrics import app_window
 
 REASON_MAX = 200
 
@@ -37,9 +38,7 @@ def _headline(reason: str) -> str:
 
 @rule("T001", "timeline")
 def driver_bound(ctx):
-    start, end = _one(ctx, "select min(start_ms), max(end_ms) from app")
-    if end is None:
-        end = _one(ctx, "select max(finish_ms) from tasks")[0]
+    start, end = app_window(ctx.db)
     if start is None or end is None or end - start < ctx.thresholds["min_app_duration_ms"]:
         return []
     first = _one(ctx, "select min(added_ms) from executors")[0]
@@ -87,4 +86,4 @@ def retries(ctx):
         "Fix the root cause behind the top failure reasons (often memory pressure, lost "
         "executors or shuffle fetch failures) rather than relying on retries.",
         evidence={"retried_stages": int(retried), "failed_tasks": int(failed),
-                  "top_reasons": reasons})]
+                  "top_reasons": reasons}, confidence="confirmed")]

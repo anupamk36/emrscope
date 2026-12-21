@@ -3,27 +3,46 @@ from __future__ import annotations
 import gzip
 import logging
 import re
+import threading
+import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import requests
 from botocore.exceptions import ClientError
 
-from emrscope.auth import aws_errors
-from emrscope.collect.s3util import download, list_keys, parse_s3_uri
+from emrscope.auth import aws_errors, make_client
+from emrscope.collect.base import RunWindow, StepCursor
+from emrscope.collect.log_locations import find_archive, find_spark_copy
+from emrscope.collect.persistent_ui import fetch_event_log_via_persistent_ui
+from emrscope.collect.s3util import (S3File, download, download_all, executor_patterns,
+                                     list_keys, parse_s3_uri, prune, safe_target)
 from emrscope.collect.sparksubmit import parse_spark_submit_args
 from emrscope.model import EventLogSource, Platform, Run, RunRef, RunSummary
 
 log = logging.getLogger(__name__)
 
-# Persistent-UI event-log fallback is pending a spike; keep disabled until then.
-PERSISTENT_UI_ENABLED = False
+# Event logs kept only on cluster HDFS are read through the EMR persistent application UI
+# (docs/spikes/persistent-ui.md), which AWS serves for about 30 days after termination.
+PERSISTENT_UI_ENABLED = True
 PERSISTENT_UI_MAX_AGE = timedelta(days=30)
+# The spike's UI took 24.5 s to attach; give up after 120 s.
+PERSISTENT_UI_ATTACH_TIMEOUT_S = 120
 METRIC_PAD = timedelta(minutes=5)
 METRIC_IDS = {"pending": "ContainerPending", "mem": "YARNMemoryAvailablePercentage"}
 
 _APP_RE = re.compile(rb"application_\d+_\d+")
+# Clusters listed regardless of creation date: a long-running shared cluster keeps
+# getting new steps long after it was created.
+_ACTIVE_CLUSTER_STATES = ["RUNNING", "WAITING"]
+_CODEC = r"(?:\.(?:lz4|zstd|zst|gz|snappy))?"
 _MISSING = ("404", "NoSuchKey", "NotFound")
 _DENIED = ("AccessDenied", "AccessDeniedException", "UnauthorizedOperation")
+# Expired credentials must reach aws_errors() even on the optional controller log, so
+# they end the run with a re-login message instead of a quietly reduced report.
+_EXPIRED = {"ExpiredToken", "ExpiredTokenException", "InvalidToken", "InvalidAccessKeyId",
+            "TokenRefreshRequired", "400"}
 
 
 def _now() -> datetime:
@@ -65,38 +84,90 @@ def _code(e: ClientError) -> str:
 
 
 class ProvisionedCollector:
-    def __init__(self, session, clients: dict | None = None):
+    def __init__(self, session, clients: dict | None = None,
+                 http_factory: Callable[[], requests.Session] = requests.Session):
         self._profile = getattr(session, "profile_name", None) if session is not None else None
+        # A new HTTP session per persistent-UI download: its cookie jar holds that UI's sign-in.
+        self._http_factory = http_factory
         if clients is not None:
             self._emr = clients["emr"]
             self._s3 = clients.get("s3")
             self._cw = clients.get("cloudwatch")
         else:
-            self._emr = session.client("emr")
-            self._s3 = session.client("s3")
-            self._cw = session.client("cloudwatch")
+            self._emr = make_client(session, "emr")
+            self._s3 = make_client(session, "s3")
+            self._cw = make_client(session, "cloudwatch")
 
     # ---- listing -------------------------------------------------------
-    def list_runs(self, since: datetime, name_regex: str | None) -> list[RunSummary]:
+    def list_runs(self, since: datetime, name_regex: str | None, *,
+                  window: RunWindow | None = None) -> list[RunSummary]:
+        """Steps started since `since`: on clusters created since then, and on active
+        clusters of any age. name_regex matches the step name or the cluster name."""
         pat = re.compile(name_regex) if name_regex else None
+        since = _aware(since)
         out: list[RunSummary] = []
         with aws_errors(self._profile):
-            clusters = [c for p in self._emr.get_paginator("list_clusters").paginate(CreatedAfter=since)
-                        for c in p.get("Clusters", [])]
-            for c in clusters:
-                if pat and not pat.search(c.get("Name", "")):
-                    continue
-                pages = self._emr.get_paginator("list_steps").paginate(ClusterId=c["Id"])
-                for page in pages:
-                    for st in page.get("Steps", []):
-                        tl = st.get("Status", {}).get("Timeline", {})
-                        out.append(RunSummary(
-                            RunRef(Platform.PROVISIONED, c["Id"], st["Id"]),
-                            st.get("Name") or c.get("Name", ""),
-                            st.get("Status", {}).get("State", ""),
-                            _parse_dt(tl.get("StartDateTime") or tl.get("CreationDateTime")),
-                            _parse_dt(tl.get("EndDateTime"))))
+            bounds = {"CreatedAfter": since}
+            if window:
+                bounds["CreatedBefore"] = window.before
+            filters = [bounds]
+            if not window or window.steps is None:
+                filters.append({"ClusterStates": _ACTIVE_CLUSTER_STATES})
+            shared = dict(window.steps or {}) if window else {}
+            clusters = {cid: cursor.name for cid, cursor in shared.items()}
+            active = set(shared)
+            for kw in filters:
+                for page in self._emr.get_paginator("list_clusters").paginate(**kw):
+                    for c in page.get("Clusters", []):
+                        clusters.setdefault(c["Id"], c.get("Name") or "")
+                        if "ClusterStates" in kw:
+                            active.add(c["Id"])
+            for cid, cname in clusters.items():
+                cursor = self._steps_since(cid, cname, since, pat, shared.get(cid))
+                pending = []
+                for run in cursor.pending:
+                    if window and (run.started_at is None or run.started_at >= window.snapshot_at):
+                        continue
+                    if run.started_at is not None and run.started_at < since:
+                        pending.append(run)
+                    else:
+                        out.append(run)
+                # Keep exhausted active clusters too: they may reappear by creation date.
+                if window and (cursor.marker or pending or cid in active):
+                    shared[cid] = StepCursor(cname, cursor.marker, pending, cursor.oldest)
+            if window:
+                window.steps = shared
         return out
+
+    def _steps_since(self, cid: str, cname: str, since: datetime, pat,
+                     cursor: StepCursor | None) -> StepCursor:
+        """ListSteps has no date filter. Resume after the last page, keeping its
+        older summaries (not the full step configurations) until their window."""
+        if cursor and (not cursor.marker or (cursor.oldest and cursor.oldest < since)):
+            return cursor
+        runs = list(cursor.pending) if cursor else []
+        cluster_match = pat is None or bool(pat.search(cname))
+        kwargs = {"Marker": cursor.marker} if cursor else {}
+        marker = oldest = None
+        for page in self._emr.get_paginator("list_steps").paginate(ClusterId=cid, **kwargs):
+            marker = page.get("Marker")
+            for st in page.get("Steps", []):
+                status = st.get("Status", {})
+                tl = status.get("Timeline", {})
+                created = _parse_dt(tl.get("CreationDateTime"))
+                if created and (oldest is None or created < oldest):
+                    oldest = created
+                sname = st.get("Name") or ""
+                if not cluster_match and not pat.search(sname):
+                    continue
+                started = _parse_dt(tl.get("StartDateTime")) or created
+                runs.append(RunSummary(
+                    RunRef(Platform.PROVISIONED, cid, st["Id"]), sname or cname,
+                    status.get("State", ""), started, _parse_dt(tl.get("EndDateTime")),
+                    cluster_name=cname or None))
+            if oldest and oldest < since:
+                break
+        return StepCursor(cname, marker, runs, oldest)
 
     # ---- describe ------------------------------------------------------
     def describe(self, ref: RunRef) -> Run:
@@ -144,16 +215,24 @@ class ProvisionedCollector:
         drivers: list[str] = []
         yarn_app_id = ref.run_id if ref.run_id and ref.run_id.startswith("application_") else None
         with aws_errors(self._profile):
+            if not log_uri and self._s3 is not None:
+                relative = f"{cid}/steps/{step['Id']}/" if step else f"{cid}/"
+                log_uri = find_archive(self._s3, cl.get("ClusterArn") or "", relative,
+                                       serverless=False)
             if log_uri:
                 if step:
                     base = f"{log_uri}{cid}/steps/{step['Id']}/"
-                    drivers = [base + "stderr.gz", base + "stdout.gz"]
+                    drivers = [base + "stderr.gz", base + "stdout.gz", base + "controller.gz"]
                     if not yarn_app_id:
                         yarn_app_id = self._app_id_from_stderr(base + "stderr.gz")
                 if not yarn_app_id:
                     yarn_app_id = self._app_id_from_containers(f"{log_uri}{cid}/containers/")
 
         ev_dir = _norm_s3(conf.get("spark.eventLog.dir", ""))
+        if log_uri and yarn_app_id and not ev_dir.startswith("s3://"):
+            with aws_errors(self._profile):
+                ev_dir = find_spark_copy(self._s3, cl.get("ClusterArn") or "", log_uri,
+                                         yarn_app_id) or ev_dir
         event_log = None
         notes: dict[str, str] = {}
         if ev_dir.startswith("s3") and yarn_app_id:
@@ -173,6 +252,7 @@ class ProvisionedCollector:
             declared_conf=conf,
             tags={t["Key"]: t.get("Value", "") for t in cl.get("Tags", []) or []},
             details={
+                "region": getattr(getattr(self._emr, "meta", None), "region_name", None),
                 "instance_groups": groups,
                 "instance_collection": collection,
                 "managed_scaling": managed,
@@ -253,41 +333,112 @@ class ProvisionedCollector:
         return found.pop() if len(found) == 1 else None
 
     # ---- downloads -----------------------------------------------------
-    def download_event_log(self, run: Run, dest: Path) -> Path | None:
+    def download_event_log(self, run: Run, dest: Path, *, progress=None,
+                           cancel=None) -> Path | None:
+        """Download the newest attempt of the app's event log: a single file
+        `{dir}/{app_id}[_attempt][.codec][.inprogress]` or a rolling directory
+        `{dir}/eventlog_v2_{app_id}[_attempt]/events_*`. Files already in dest with the
+        listed size are kept; anything else in dest is removed."""
         if not run.event_log or not run.event_log.uris:
             return None
         if run.event_log.kind == "persistent_ui":
-            raise NotImplementedError("persistent UI fallback pending spike")
-        uri = run.event_log.uris[0]
-        bucket, key = parse_s3_uri(uri)
+            return self._download_via_persistent_ui(run, Path(dest), progress, cancel)
+        bucket, key = parse_s3_uri(run.event_log.uris[0])
+        parent, _, name = key.rpartition("/")
+        app = run.event_log.app_id or name
+        base = f"{parent}/" if parent else ""
         dest = Path(dest)
         with aws_errors(self._profile):
-            if any(k == key for k, _ in list_keys(self._s3, uri)):
-                return download(self._s3, bucket, key, dest / Path(key).name)
-            parent, _, app = key.rpartition("/")
-            rolling = f"s3://{bucket}/{parent + '/' if parent else ''}eventlog_v2_{run.event_log.app_id or app}/"
-            _, rprefix = parse_s3_uri(rolling)
-            got = [k for k, _ in list_keys(self._s3, rolling)]
-            for k in got:
-                download(self._s3, bucket, k, dest / rprefix.rstrip("/").rsplit("/", 1)[-1] / k[len(rprefix):])
-        if not got:
+            best = self._locate(bucket, base, app)
+            if best is None:
+                return None
+            rel, objects = best
+            files = []
+            for k, size in objects:
+                target = safe_target(dest, k[len(base):])
+                if target is not None:
+                    files.append(S3File(k, size, target))
+            if not files:
+                return None
+            prune(dest, [f.target for f in files])
+            download_all(self._s3, bucket, files, progress=progress, cancel=cancel)
+        return dest / rel
+
+    def _download_via_persistent_ui(self, run: Run, dest: Path, progress, cancel) -> Path | None:
+        """The event log through the cluster's persistent UI; on failure None, with the
+        reason in run.details["event_log_note"] (also when a persistent-UI permission is
+        denied). Expired credentials and cancellation propagate."""
+        notes: list[str] = []
+        # Event.wait wakes as soon as cancel is set, so a cancel does not wait out a poll.
+        sleep = cancel.wait if isinstance(cancel, threading.Event) else time.sleep
+        http = self._http_factory()
+        try:
+            path = fetch_event_log_via_persistent_ui(
+                self._emr, http, run.event_log.uris[0], run.event_log.app_id or "", dest,
+                timeout_s=PERSISTENT_UI_ATTACH_TIMEOUT_S, progress=progress, cancel=cancel,
+                notes=notes, profile=self._profile, sleep=sleep)
+        finally:
+            http.close()
+        if path is None and notes:
+            run.details["event_log_note"] = notes[-1]
+        return path
+
+    def _locate(self, bucket: str, base: str, app: str):
+        """(path relative to base, [(key, size)]) of the newest event-log attempt, or None.
+
+        Ranked by attempt number, then a finished log over an .inprogress one, then a
+        single file over a rolling directory; ties break on the name, so it is stable.
+        """
+        single = re.compile(rf"^{re.escape(app)}(?:_(\d+))?{_CODEC}(\.inprogress)?$")
+        rolling = re.compile(rf"^eventlog_v2_{re.escape(app)}(?:_(\d+))?$")
+        candidates: list[tuple[tuple, str, list[tuple[str, int]]]] = []
+        for k, size in list_keys(self._s3, f"s3://{bucket}/{base}{app}"):
+            m = single.match(k[len(base):])
+            if m:
+                rank = (int(m[1] or 0), m[2] is None, 1, k)
+                candidates.append((rank, k[len(base):], [(k, size)]))
+        dirs: dict[str, list[tuple[str, int]]] = {}
+        for k, size in list_keys(self._s3, f"s3://{bucket}/{base}eventlog_v2_{app}"):
+            d, _, fname = k[len(base):].partition("/")
+            if rolling.match(d) and fname.startswith("events_") and "/" not in fname:
+                dirs.setdefault(d, []).append((k, size))
+        for d, objects in dirs.items():
+            rank = (int(rolling.match(d)[1] or 0), True, 0, d)
+            candidates.append((rank, d, sorted(objects)))
+        if not candidates:
             return None
-        return dest / rprefix.rstrip("/").rsplit("/", 1)[-1]
+        _, rel, objects = max(candidates, key=lambda c: c[0])
+        return rel, objects
 
     def download_driver_logs(self, run: Run, dest: Path) -> list[Path]:
         out: list[Path] = []
         with aws_errors(self._profile):
             for uri in run.driver_log_uris:
                 bucket, key = parse_s3_uri(uri)
+                target = safe_target(Path(dest), Path(key).name)
+                if target is None:
+                    continue
                 try:
-                    out.append(download(self._s3, bucket, key, Path(dest) / Path(key).name))
+                    out.append(download(self._s3, bucket, key, target))
                 except ClientError as e:
                     if _code(e) in _MISSING:
+                        continue
+                    if key.endswith("/controller.gz") and _code(e) not in _EXPIRED:
+                        run.details["controller_read_error"] = True
                         continue
                     raise
         return out
 
     # ---- metrics -------------------------------------------------------
+    def executor_log_summary(self, run: Run, cancel=None, *, failure_ids=()) -> dict | None:
+        if not run.log_uri or not run.yarn_app_id:
+            return None
+        uri = f"{run.log_uri}{run.ref.container_id}/containers/{run.yarn_app_id}/"
+        with aws_errors(self._profile):
+            # Spark executor numbers are not YARN container sequence numbers.
+            containers = {i for i in failure_ids if i.startswith("container_")}
+            return executor_patterns(self._s3, uri, cancel=cancel, priority_ids=containers)
+
     def metrics(self, run: Run) -> dict[str, list[float]]:
         start = run.started_at or run.details.get("cluster_started_at")
         end = run.ended_at or run.details.get("cluster_ended_at") or _now()

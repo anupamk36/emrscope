@@ -55,7 +55,7 @@ def parse_run_ref(s: str) -> RunRef:
 _SINCE_RE = re.compile(r"^(\d+)([dh])$")
 
 
-def parse_since(s: str) -> datetime:
+def parse_since(s: str, *, now: datetime | None = None) -> datetime:
     """Parse a look-back window, Nd (days) or Nh (hours), into a UTC cut-off time."""
     invalid = ValueError(f"Invalid since value {s!r}: use Nd or Nh, for example 7d or 12h.")
     m = _SINCE_RE.match(s.strip())
@@ -66,7 +66,7 @@ def parse_since(s: str) -> datetime:
         if n == 0:
             raise invalid
         delta = timedelta(days=n) if unit == "d" else timedelta(hours=n)
-        return datetime.now(timezone.utc) - delta
+        return (now or datetime.now(timezone.utc)) - delta
     except (OverflowError, ValueError):  # too many digits, or a window before year 1
         raise invalid from None
 
@@ -78,6 +78,8 @@ class RunSummary:
     state: str
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    application_name: str | None = None
+    cluster_name: str | None = None
 
 
 def newest_first(r: RunSummary) -> tuple:

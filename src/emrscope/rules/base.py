@@ -4,13 +4,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 
 from ..model import Run
 from ..parse.logscan import LogMatch
 from ..units import parse_memory_mb
+from .metrics import conf_int
 
 
 class Severity(StrEnum):
@@ -33,6 +34,8 @@ class Finding:
     evidence: dict[str, Any] = field(default_factory=dict)
     config_changes: dict[str, str] = field(default_factory=dict)
     stage_id: int | None = None
+    # Confidence in the finding, not a guarantee that the recommendation will work.
+    confidence: Literal["confirmed", "likely", "possible", "unknown"] = "possible"
 
 
 @dataclass
@@ -45,10 +48,7 @@ class AnalysisContext:
     thresholds: dict[str, float]
 
     def conf_int(self, key: str, default: int) -> int:
-        try:
-            return int(str(self.conf[key]).strip())
-        except (KeyError, ValueError):
-            return default
+        return conf_int(self.conf, key, default)
 
     def conf_bool(self, key: str, default: bool) -> bool:
         v = str(self.conf.get(key, "")).strip().lower()

@@ -15,8 +15,8 @@ export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
   );
 }
 
-const GOOD_STATES = new Set(["COMPLETED", "SUCCESS"]);
-const BAD_STATES = new Set(["FAILED", "TERMINATED_WITH_ERRORS"]);
+export const GOOD_STATES = new Set(["COMPLETED", "SUCCESS"]);
+export const BAD_STATES = new Set(["FAILED", "TERMINATED_WITH_ERRORS"]);
 
 export function StateBadge({ state }: { state: string }) {
   const s = state.toUpperCase();
@@ -41,7 +41,7 @@ export function AnalysedBadge({ counts }: { counts: SeverityCounts | null }) {
       <span className="analysed">Analysed</span>
       {critical > 0 && <Badge tone="critical">{critical} critical</Badge>}
       {warning > 0 && <Badge tone="warning">{warning} warning</Badge>}
-      {critical === 0 && warning === 0 && <Badge tone="good">no issues</Badge>}
+      {counts && critical === 0 && warning === 0 && <Badge tone="good">no issues</Badge>}
     </span>
   );
 }

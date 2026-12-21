@@ -1,37 +1,60 @@
 // Route "/": runs listed live from AWS; open an analysed run or analyse a new one.
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
-import { AuthRequiredError, getProfiles, getRuns, startAnalyze } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { AuthRequiredError, getRuns, startAnalyze, type RunList } from "../api";
 import { useStoredChoice } from "../storage";
 import type { AnalyzeBody, PlatformFilter, RunsParams, RunSummary } from "../types";
 import AuthBanner from "./AuthBanner";
+import { BAD_STATES, GOOD_STATES } from "./Badges";
+import JobProgress from "./JobProgress";
 import RunFilters, { REGION_RE } from "./RunFilters";
 import type { FilterValues } from "./RunFilters";
 import RunsTable from "./RunsTable";
-import type { ActiveJob } from "./RunsTable";
+import { HistoryIndex } from "./tabs/ExperimentHistory";
+import type { ActiveJob, RunSort } from "./RunsTable";
 
-const NAME_DEBOUNCE_MS = 400;
+const quickFilters = {
+  All: () => true,
+  Failed: (r: RunSummary) => BAD_STATES.has(r.state),
+  Running: (r: RunSummary) => r.state === "RUNNING",
+  Completed: (r: RunSummary) => GOOD_STATES.has(r.state),
+  Analysed: (r: RunSummary) => r.analysed,
+};
+type Quick = keyof typeof quickFilters;
+const quickKeys = Object.keys(quickFilters) as Quick[];
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-export default function JobBrowser() {
+export default function JobBrowser({ account, regions = [], connection, visible = true }: {
+  account?: string; regions?: string[]; connection?: string; visible?: boolean;
+}) {
   const navigate = useNavigate();
-  const [storedProfile, setProfile] = useStoredChoice("emrscope.profile");
-  const [storedRegion, setRegion] = useStoredChoice("emrscope.region");
+  const [storedRegion, setRegion] = useStoredChoice(account ? `emrscope.region.${account}` : "emrscope.region");
   const [platform, setPlatform] = useState<PlatformFilter>("all");
-  const [since, setSince] = useState("7d");
+  const [since, setSince] = useState("1h");
+  const initialSearch = useRef(true);
+  const sequence = useRef(0);
   const [nameInput, setNameInput] = useState("");
-  const [name, setName] = useState("");
+  const pattern = nameInput.trim().match(/^\/(.+)\/$/)?.[1];
+  const [quick, setQuick] = useState<Quick>("All");
   const [stateFilter, setStateFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [storedSize, setSize] = useStoredChoice("emrscope.pageSize");
+  const size = [10, 25, 50, 100].includes(Number(storedSize)) ? Number(storedSize) : 25;
+  const [sort, setSort] = useState<RunSort>({ field: "Started", dir: "descending" });
 
-  const [profiles, setProfiles] = useState<string[] | null>(null);
-  const [defaultRegion, setDefaultRegion] = useState<string | null>(null);
+  const defaultRegion = regions[0] ?? "eu-central-1";
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [loading, setLoading] = useState(false);
-  const [reload, setReload] = useState(0);
+  const [updated, setUpdated] = useState("");
+  const [older, setOlder] = useState<string>();
+  const [extended, setExtended] = useState(false);
+  const [pending, setPending] = useState<{ rows: RunList; count: number; time: string }>();
+  const [finished, setFinished] = useState<string>();
   const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [authError, setAuthError] = useState<AuthRequiredError | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Record<string, ActiveJob>>({});
@@ -41,75 +64,98 @@ export default function JobBrowser() {
     else setError(message(e));
   }, []);
 
-  // "" is "Default credentials (environment)": no profile is sent, so boto3 uses its default
-  // chain (for example exported AWS_ACCESS_KEY_ID / AWS_SESSION_TOKEN). A remembered profile
-  // that is no longer configured falls back to it rather than giving 400s.
-  const profile = storedProfile && profiles?.includes(storedProfile) ? storedProfile : "";
-  const region = storedRegion ?? defaultRegion ?? "";
+  const region = storedRegion ?? defaultRegion;
   const regionOk = region === "" || REGION_RE.test(region);
-  const ready = profiles !== null;
+  const listRuns = visible || sequence.current !== 0;
 
-  useEffect(() => {
-    let cancelled = false;
-    getProfiles()
-      .then((p) => {
-        if (cancelled) return;
-        setDefaultRegion(p.default_region);
-        setProfiles(p.profiles);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        fail(e);
-        setProfiles([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [fail]);
+  function replaceSnapshot(rows: RunList, time: string) {
+    setRuns(rows);
+    setUpdated(time);
+    setWarnings(rows.warnings ?? []);
+    setOlder(rows.older);
+    setExtended(false);
+    setPending(undefined);
+    setPage(1);
+    setSelected(null);
+  }
 
-  useEffect(() => {
-    const t = setTimeout(() => setName(nameInput.trim()), NAME_DEBOUNCE_MS);
-    return () => clearTimeout(t);
-  }, [nameInput]);
-
-  useEffect(() => {
-    if (!ready || !regionOk) return;
-    let cancelled = false;
+  const load = useCallback(async (cursor?: string, previous?: RunSummary[], keepHistory = false) => {
+    const id = ++sequence.current;
+    if (!regionOk) return;
     setLoading(true);
-    const params: RunsParams = { platform, since };
-    if (profile) params.profile = profile;
+    const params: RunsParams = { platform, since, window: true };
     if (region) params.region = region;
-    if (name) params.name = name;
-    getRuns(params)
-      .then((r) => {
-        if (cancelled) return;
-        setRuns(r);
-        setError(null);
-        setAuthError(null);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setRuns([]);
-        fail(e);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ready, regionOk, profile, region, platform, since, name, reload, fail]);
+    if (pattern) params.name = pattern;
+    if (cursor) params.older = cursor;
+    if (previous) params.refresh = true;
+    try {
+      const rows = await getRuns({ ...params, connection });
+      if (sequence.current !== id) return;
+      const widen = initialSearch.current && !rows.length && since === "1h" && !pattern;
+      initialSearch.current = false;
+      if (widen) {
+        setSince("1d");
+        return;
+      }
+      setError(null);
+      setAuthError(null);
+      if (cursor) {
+        setRuns(current => {
+          const merged = new Map(current.map(r => [r.run_key, r]));
+          for (const r of rows) if (!merged.has(r.run_key)) merged.set(r.run_key, r);
+          return Array.from(merged.values());
+        });
+        setOlder(rows.older);
+        setExtended(true);
+        setWarnings(current => Array.from(new Set([...current, ...(rows.warnings ?? [])])));
+      } else {
+        const time = new Date().toLocaleTimeString();
+        const keys = new Set(previous?.map(r => r.run_key));
+        const count = rows.filter(r => !keys.has(r.run_key)).length;
+        if (previous?.length && (count || keepHistory)) {
+          setPending({ rows, count, time });
+          return;
+        }
+        replaceSnapshot(rows, time);
+      }
+    } catch (e) {
+      if (sequence.current === id) fail(e);
+    } finally {
+      if (sequence.current === id) setLoading(false);
+    }
+  }, [connection, regionOk, region, platform, since, pattern, fail]);
+
+  useEffect(() => {
+    if (!listRuns) return;
+    replaceSnapshot([], "");
+    setError(null);
+    setAuthError(null);
+    setLoading(false);
+    void load();
+    return () => { sequence.current++; };
+  }, [listRuns, load]);
 
   const states = useMemo(() => [...new Set(runs.map((r) => r.state))].sort(), [runs]);
-  const shown = stateFilter ? runs.filter((r) => r.state === stateFilter) : runs;
+  const matches = useMemo(() => {
+    const q = nameInput.trim().toLowerCase();
+    return !q || pattern ? runs : runs.filter(r =>
+      [r.name, r.ref, r.run_key, r.application_name, r.cluster_name].some(v => v?.toLowerCase().includes(q)));
+  }, [runs, nameInput, pattern]);
+  const shown = useMemo(() => matches.filter(r =>
+    (!stateFilter || r.state === stateFilter) && quickFilters[quick](r)), [matches, stateFilter, quick]);
 
   const onChange = (patch: Partial<FilterValues>) => {
-    if (patch.profile !== undefined) setProfile(patch.profile);
+    initialSearch.current = false;
+    setPage(1);
+    setSelected(null);
+    if (patch.name === undefined) {
+      setStateFilter(patch.state ?? "");
+      setQuick("All");
+    }
     if (patch.region !== undefined) setRegion(patch.region);
     if (patch.platform !== undefined) setPlatform(patch.platform);
     if (patch.since !== undefined) setSince(patch.since);
     if (patch.name !== undefined) setNameInput(patch.name);
-    if (patch.state !== undefined) setStateFilter(patch.state);
   };
 
   const setJob = (runKey: string, job: ActiveJob) => setJobs((j) => ({ ...j, [runKey]: job }));
@@ -120,48 +166,92 @@ export default function JobBrowser() {
   };
 
   const onAnalyse = (run: RunSummary, refresh: boolean) => {
-    setJob(run.run_key, { jobId: null, error: null });
+    setSelected(run.run_key);
+    setFinished(undefined);
+    setJob(run.run_key, { name: run.name, jobId: null, error: null });
     const body: AnalyzeBody = { ref: run.ref };
-    if (profile) body.profile = profile;
     if (region && regionOk) body.region = region;
     body.refresh = refresh;
-    startAnalyze(body)
-      .then(({ job_id }) => setJob(run.run_key, { jobId: job_id, error: null }))
+    startAnalyze({ ...body, connection })
+      .then(({ job_id }) => setJob(run.run_key, { name: run.name, jobId: job_id, error: null }))
       .catch((e: unknown) => {
         if (e instanceof AuthRequiredError) setAuthError(e);
-        setJob(run.run_key, { jobId: null, error: message(e) });
+        setJob(run.run_key, { name: run.name, jobId: null, error: message(e) });
       });
   };
 
   const onDone = useCallback((runKey: string) => {
-    navigate(`/runs/${encodeURIComponent(runKey)}`);
-  }, [navigate]);
+    setJobs(current => {
+      const next = { ...current };
+      delete next[runKey];
+      return next;
+    });
+    setRuns(rows => rows.map(r => r.run_key === runKey ? { ...r, analysed: true, counts: null } : r));
+    if (visible && selected === runKey) navigate(`/runs/${encodeURIComponent(runKey)}`);
+    else setFinished(runKey);
+  }, [navigate, visible, selected]);
 
   const onFailed = useCallback((runKey: string, err: string) => {
-    setJobs((j) => ({ ...j, [runKey]: { jobId: j[runKey]?.jobId ?? null, error: err } }));
+    setJobs((j) => ({ ...j, [runKey]: { ...j[runKey], error: err } }));
   }, []);
 
+  if (!visible && !Object.keys(jobs).length) return null;
   return (
-    <main className="page">
+    <main className="page browser-page" hidden={!visible}>
       <header className="page-header">
-        <h1>Runs</h1>
+        <div><h1>Executions</h1>
+        {account && <p className="muted">AWS account: {account}</p>}</div>
         <p className="muted">
-          Spark runs listed live from AWS. Open an analysed run, or pick one to analyse.
+          {updated ? `Snapshot loaded at ${updated}` : "Open an analysed run, or pick one to analyse."}
         </p>
       </header>
-      {authError && <AuthBanner error={authError} profile={profile} />}
+      {visible && connection && <HistoryIndex key={connection} connection={connection} />}
+      {authError && <AuthBanner error={authError} profile="" />}
       {error && <div className="banner banner-critical" role="alert">{error}</div>}
-      <RunFilters
-        values={{ profile, region, platform, since, name: nameInput, state: stateFilter }}
-        profiles={profiles ?? []} defaultRegion={defaultRegion} states={states} loading={loading}
-        onChange={onChange} onRefresh={() => setReload((n) => n + 1)} />
-      <div className={loading ? "table-wrap refreshing" : "table-wrap"} aria-busy={loading}>
+      {warnings.map((w) => <div key={w} className="banner banner-warning" role="status">{w}</div>)}
+      {visible && <RunFilters
+        values={{ region, platform, since, name: nameInput, state: stateFilter }}
+        defaultRegion={defaultRegion} states={states} loading={loading}
+        onChange={onChange} onRefresh={() => void load(undefined, runs, extended)} />}
+      {pending && <div className="snapshot-notice" role="status">
+        {pending.count ? `${pending.count} new execution${pending.count === 1 ? "" : "s"}` : "Updated snapshot available"}
+        {extended && " · Switching resets loaded history."}
+        <button onClick={() => replaceSnapshot(pending.rows, pending.time)}>Show latest</button>
+        <button onClick={() => setPending(undefined)}>Keep current</button>
+      </div>}
+      {Object.entries(jobs).map(([key, job]) => <section key={key} className="analysis-progress">
+        <strong>{job.name}</strong> <code>{key}</code>
+        {job.error ? <p className="job-error">Analysis failed: {job.error}</p> :
+          <JobProgress jobId={job.jobId} onDone={onDone} onAuthError={setAuthError} onFailed={err => onFailed(key, err)} />}
+      </section>)}
+      {finished && <p className="snapshot-notice">Analysis complete <Link to={`/runs/${encodeURIComponent(finished)}`}>
+        Open report · {finished}</Link></p>}
+      <div className="run-panel" aria-busy={loading}>
+        <div className="quick-filters" role="group" aria-label="Filter loaded executions">
+          {quickKeys.map(key => <button key={key} aria-pressed={!stateFilter && quick === key}
+            onClick={() => { setQuick(key); setPage(1); setStateFilter(""); setSelected(null); }}>
+            {key} <span>{matches.filter(quickFilters[key]).length}</span></button>)}
+        </div>
         {shown.length > 0 ? (
           <RunsTable runs={shown} selected={selected} jobs={jobs} onRowClick={onRowClick}
-            onAnalyse={onAnalyse} onDone={onDone} onFailed={onFailed} onAuthError={setAuthError} />
+            partial={!!older || !!warnings.length} sort={sort} onSort={setSort} page={page}
+            onPage={n => { setPage(n); setSelected(null); }} size={size} onSize={n => setSize(String(n))}
+            onAnalyse={onAnalyse} />
         ) : (
-          <p className="empty">{loading ? "Loading runs…" : "No runs match these filters."}</p>
+          loading ? <p className="empty skeleton" role="status">Loading runs… ({since})</p>
+            : !error && !authError && regionOk && (
+              <p className="empty">No runs match these filters in {older ? "the loaded history" : region || "the default region"}.
+                Check the region, time range and platform.
+                {regions.filter((r) => r !== region).map((r) => (
+                  <button key={r} type="button" onClick={() => onChange({ region: r })}>Try {r}</button>
+                ))}</p>
+            )
         )}
+        {older && <div className="older-window">
+          <span>{extended ? "Part of the selected range loaded." : "Most recent 24 hours loaded."} Filters and counts apply to loaded runs.</span>
+          <button disabled={loading || !!pending} onClick={() => void load(older)}>Load older executions</button>
+        </div>}
+        {loading && !!shown.length && <p role="status" className="empty">Fetching executions…</p>}
       </div>
     </main>
   );

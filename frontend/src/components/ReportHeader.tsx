@@ -2,7 +2,6 @@
 import { durationBetween, fmtDateTime, fmtDuration } from "../format";
 import { refString } from "../refs";
 import type { AnalysisResult, Severity } from "../types";
-import { Badge, StateBadge } from "./Badges";
 
 const SEVERITIES: Severity[] = ["critical", "warning", "info"];
 
@@ -14,7 +13,6 @@ export default function ReportHeader({ result }: { result: AnalysisResult }) {
   const rows: [string, string][] = [
     ["Ref", refString(run.ref)],
     ["Platform", run.ref.platform],
-    ["Duration", fmtDuration(durationBetween(run.started_at, run.ended_at))],
     ["Spark version", result.event_log?.spark_version ?? "unknown"],
     ["Release", run.release_label ?? "—"],
     ["Started", fmtDateTime(run.started_at)],
@@ -22,11 +20,6 @@ export default function ReportHeader({ result }: { result: AnalysisResult }) {
   ];
   return (
     <section className="report-header" aria-label="Run summary">
-      <div className="title-row">
-        <h1>{run.name}</h1>
-        <StateBadge state={run.state} />
-        {result.deep ? <Badge tone="good">Deep</Badge> : <Badge tone="warning">Reduced</Badge>}
-      </div>
       {run.state_reason && <p className="muted">{run.state_reason}</p>}
       <dl className="facts">
         {rows.map(([k, v]) => (
@@ -37,8 +30,12 @@ export default function ReportHeader({ result }: { result: AnalysisResult }) {
         ))}
       </dl>
       <div className="tiles" aria-label="Findings by severity">
+        <div className="tile">
+          <span className="tile-label">Execution duration</span>
+          <span className="tile-value">{fmtDuration(durationBetween(run.started_at, run.ended_at))}</span>
+        </div>
         {SEVERITIES.map((s) => (
-          <div className="tile" key={s}>
+          <div className={`tile ${counts[s] ? `has-${s}` : ""}`} key={s}>
             <span className="tile-label">{s[0].toUpperCase() + s.slice(1)} findings</span>
             <span className="tile-value">{counts[s].toLocaleString()}</span>
           </div>

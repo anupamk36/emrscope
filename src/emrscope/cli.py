@@ -164,12 +164,44 @@ def _fmt_run_duration(r: RunSummary) -> str:
     return fmt_duration(int((r.ended_at - r.started_at).total_seconds() * 1000))
 
 
-def _runs_table(runs: list[RunSummary]) -> Table:
+_NAME_MIN = 20
+_REF_MIN = 12
+
+
+def _runs_layout(runs: list[RunSummary], width: int | None) -> dict:
+    """Column settings so the runs table fits `width` columns.
+
+    Rich would shrink Name to nothing to keep the long, unbreakable refs whole, and
+    re-applies a Name min_width only after shrinking, overflowing the terminal. So when
+    the natural layout is too wide, Ref folds, Name keeps at least 20 columns (or its
+    longest value, if shorter) and, if still needed, Start wraps onto two lines.
+    """
+    cell = 2  # padding per column
+    name_n = max([len(r.name) for r in runs] + [len("Name")])
+    out = {"ref": None, "name": None, "name_min": min(_NAME_MIN, name_n), "wrap_start": False}
+    if width is None or not runs:
+        return out
+    ref_n = max(len(str(r.ref)) for r in runs)
+    state_n = max([len(r.state) for r in runs] + [len("State")])
+    dur_n = max([len(_fmt_run_duration(r)) for r in runs] + [len("Duration")])
+    fixed = 6 + 5 * cell + state_n + dur_n  # borders, padding, the no-wrap columns
+    if fixed + ref_n + name_n + 20 <= width:
+        return out
+    name_min = out["name_min"]
+    wrap = fixed + min(ref_n, _REF_MIN) + name_min + 20 > width
+    budget = width - fixed - (10 if wrap else 20)
+    name_w = max(min(name_n, budget - _REF_MIN, max(name_min, budget // 2)), name_min)
+    return {**out, "ref": max(budget - name_w, _REF_MIN), "name": name_w, "wrap_start": wrap}
+
+
+def _runs_table(runs: list[RunSummary], width: int | None = None) -> Table:
+    lay = _runs_layout(runs, width)
     table = Table(title="EMR runs (newest first)")
-    table.add_column("Ref", no_wrap=True)
-    table.add_column("Name", overflow="fold")
+    table.add_column("Ref", overflow="fold", width=lay["ref"])
+    table.add_column("Name", overflow="fold", min_width=lay["name_min"], width=lay["name"])
     table.add_column("State", no_wrap=True)
-    table.add_column("Start", no_wrap=True)
+    table.add_column("Start", no_wrap=not lay["wrap_start"],
+                     max_width=10 if lay["wrap_start"] else None)
     table.add_column("Duration", no_wrap=True, justify="right")
     for r in runs:
         table.add_row(Text(str(r.ref)), Text(r.name), Text(r.state),
@@ -220,7 +252,8 @@ def runs_list(platform: PlatformOpt = PlatformChoice.ALL, since: SinceOpt = "7d"
     if not runs:
         typer.echo(f"No runs found in the last {since}.")
         return
-    _out().print(_runs_table(runs))
+    console = _out()
+    console.print(_runs_table(runs, console.width))
 
 
 @app.command("analyze")
@@ -278,7 +311,8 @@ _IAM_HELP = (
     "Print the IAM policy emrscope needs. Every action only reads, except "
     "elasticmapreduce:CreatePersistentAppUI: it is the only action that creates anything, "
     "and emrscope uses it only for the persistent-UI log fallback (reading the event log "
-    "of an EMR on EC2 run whose logs are not on S3).")
+    "of an EMR on EC2 run whose logs are not on S3, within about 30 days of the cluster's "
+    "termination). Writing event logs to S3 is still recommended.")
 
 
 @app.command("iam-policy", help=_IAM_HELP)

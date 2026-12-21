@@ -139,3 +139,17 @@ def test_c007_quiet_short_idle_no_preinit_or_provisioned():
     del run.details["initial_capacity"]
     assert "C007" not in ids(nodb({}, run=run))
     assert "C007" not in ids(nodb({}))
+
+
+def test_c007_auto_stop_disabled_says_so():
+    run = _serverless_run({"autoStopConfiguration": {"enabled": False, "idleTimeoutMinutes": 15}})
+    f = ids(nodb({}, run=run))["C007"]
+    assert "auto-stop is disabled" in f.detail and "auto-stops after" not in f.detail
+    assert f.evidence["auto_stop_enabled"] is False
+    run = _serverless_run({"autoStopConfiguration": {"enabled": False}})  # no timeout at all
+    assert "auto-stop is disabled" in ids(nodb({}, run=run))["C007"].detail
+
+
+def test_c004_evidence_names_the_default_serializer():
+    f = ids(nodb({"spark.serializer": ""}))["C004"]
+    assert f.evidence == {"serializer": "unset (default JavaSerializer)"}

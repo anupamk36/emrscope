@@ -51,3 +51,35 @@ export function fmtValue(v: unknown): string {
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return JSON.stringify(v);
 }
+
+/** A 0..1 ratio as a whole percentage ("42%"), or "—". */
+export function fmtPercent(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return "—";
+  return `${Math.round(ratio * 100)}%`;
+}
+
+/** A count in full ("1,284"), or "—". */
+export function fmtCount(n: number | null | undefined): string {
+  return n === null || n === undefined || !Number.isFinite(n) ? "—" : n.toLocaleString();
+}
+
+/** Auto-compact count for a stat tile: 1,284 / 12.9K / 4.2M. */
+export function fmtCompact(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  if (Math.abs(n) < 10_000) return n.toLocaleString();
+  if (Math.abs(n) < 1_000_000) return `${(n / 1000).toFixed(1)}K`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+const UNIT_BYTES: Record<string, number> = {
+  k: 2 ** 10, m: 2 ** 20, g: 2 ** 30, t: 2 ** 40,
+};
+
+/** A Spark size setting ("1g", "512m", "2048") in bytes; null if unparseable. */
+export function parseSparkBytes(value: string | null | undefined, defaultUnit = ""): number | null {
+  if (value === null || value === undefined) return null;
+  const m = value.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([kmgt]?)b?$/);
+  if (!m) return null;
+  const unit = m[2] || defaultUnit;
+  return Math.round(Number(m[1]) * (unit ? UNIT_BYTES[unit] : 1));
+}

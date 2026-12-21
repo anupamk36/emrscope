@@ -40,10 +40,10 @@ def test_k002_static_allocation_below_requested(tmp_path):
     assert f[0].evidence["slots"] == 8
 
 
-def test_k002_dynamic_allocation_uses_max_executors(tmp_path):
+def test_k002_dynamic_allocation_ceiling_is_not_demand(tmp_path):
     b = _two_executors(EventLogBuilder()).stage(3, [TaskSpec()] * 100).end(1)
     conf = {"spark.dynamicAllocation.enabled": "true", "spark.dynamicAllocation.maxExecutors": "10"}
-    assert len(by_id(ctx_from(b, tmp_path / "a", conf=conf), "K002")) == 1
+    assert by_id(ctx_from(b, tmp_path / "a", conf=conf), "K002") == []
     conf = {"spark.dynamicAllocation.enabled": "true", "spark.executor.instances": "10"}
     assert by_id(ctx_from(b, tmp_path / "b", conf=conf), "K002") == []
 
@@ -78,8 +78,8 @@ def nodb(metrics):
 
 def test_k003_yarn_pending_containers_without_db():
     f = by_id(nodb({"ContainerPending": [0, 3, 5]}), "K003")
-    assert len(f) == 1 and f[0].severity == Severity.WARNING and f[0].category == "contention"
-    assert "contention" in f[0].detail and f[0].evidence["pending_datapoints"] == 2
+    assert len(f) == 1 and f[0].severity == Severity.INFO and f[0].confidence == "possible"
+    assert "Other applications" in f[0].detail and f[0].evidence["pending_datapoints"] == 2
 
 
 def test_k003_quiet():

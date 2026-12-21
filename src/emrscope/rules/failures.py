@@ -80,10 +80,11 @@ def _finding(ctx: AnalysisContext, pid: str, matches: list[LogMatch]) -> Finding
         rec = rec.format(value=_max_result_size(ctx))
     return Finding(
         "F001", "failure", Severity.CRITICAL, TITLES[pid],
-        f"The logs matched {pid} {count} time(s), first in {first.source}.",
+        f"The logs matched {pid} {count} time(s), e.g. in {first.source}.",
         rec,
         evidence={"pattern_id": pid, "count": count, "source": first.source,
-                  "first_line": redact_text(first.first_line)})
+                  "first_line": redact_text(first.first_line)},
+        confidence="unknown" if pid == "STAGE_FAILURE" else "possible")
 
 
 @rule("F001", "failure", needs_db=False)

@@ -194,3 +194,62 @@ def test_false_strings_are_false(tmp_path):
     ev["Task Info"] = {**ev["Task Info"], "Failed": "false", "Killed": "0"}
     db = open_db(_load(tmp_path, EventLogBuilder().raw(ev).end(1)).db_path)
     assert db.execute("select failed, killed from tasks").fetchone() == (False, False)
+
+
+def test_rejected_batch_drops_only_bad_rows_and_never_retries_per_event(tmp_path, monkeypatch):
+    import emrscope.parse.loader as loader
+
+    real, calls = loader._insert, []
+
+    def insert(con, table, rows):
+        calls.append(len(rows))
+        if table == "tasks" and any(r[3] == 7 for r in rows):  # task index 7 is "bad"
+            raise ValueError("arrow rejected a value")
+        real(con, table, rows)
+
+    monkeypatch.setattr(loader, "_insert", insert)
+    b = EventLogBuilder().executor("1", 4, 0).stage(0, [TaskSpec()] * 100).end(1)
+    r = _load(tmp_path, b, batch_size=10)
+    db = open_db(r.db_path)
+    assert r.bad_rows == 1 and r.bad_events == 0 and r.complete
+    assert db.execute("select count(*) from tasks").fetchone()[0] == 99
+    task_calls = len(calls) - 7  # the seven small tables insert once each
+    assert task_calls <= 10 + 2 * 4 + 1  # ten batches, one bisected (log2 10 ~ 4 levels)
+
+
+def test_loader_keeps_stage_call_stack(tmp_path):
+    import duckdb
+
+    from emrscope.summaries import summaries
+
+    stack = "org.apache.spark.rdd.RDD.count(RDD.scala:1)\ncom.acme.Job$.run(Job.scala:7)"
+    long = "\n".join(f"com.acme.Deep.f{i}(Deep.scala:{i})" for i in range(1, 2000))
+    b = (EventLogBuilder().executor("1", 4, 0)
+         .stage(0, [TaskSpec()], name="count at Job.scala:7", details=stack)
+         .stage(1, [TaskSpec()], name="save at Old.scala:3")
+         .stage(2, [TaskSpec()], name="deep at Deep.scala:1", details=long)
+         .stage(3, [TaskSpec()], name="late at Late.scala:4", details=stack))
+    for ev in b.events():  # stage 3 reports Details only when it completes
+        if ev["Event"] == "SparkListenerStageSubmitted" and ev["Stage Info"]["Stage ID"] == 3:
+            ev["Stage Info"]["Details"] = ""
+    r = _load(tmp_path, b.end(10))
+    db = open_db(r.db_path)
+    rows = dict(db.execute("select stage_id, call_stack from stages").fetchall())
+    assert rows[0] == stack and rows[1] is None and rows[3] == stack
+    assert len(rows[2]) <= 16 * 1024 and rows[2].endswith(")")  # cut at a whole frame
+    assert long.startswith(rows[2])
+    stages = {s["stage_id"]: s for s in summaries(db)["stages"]}
+    db.close()
+    assert stages[0]["app_frames"] == [
+        {"file": "Job.scala", "line": 7, "method": "run", "class": "com.acme.Job"}]
+    assert stages[0]["name"] == "count at Job.scala:7"
+    assert len(stages[2]["app_frames"]) == 8
+    # A cache loaded before call_stack existed falls back to the stage-name call site.
+    con = duckdb.connect(str(r.db_path))
+    try:
+        con.execute("alter table stages drop column call_stack")
+        old = {s["stage_id"]: s for s in summaries(con)["stages"]}
+    finally:
+        con.close()
+    assert old[0]["app_frames"] == [{"file": "Job.scala", "line": 7, "method": None, "class": None}]
+    assert old[1]["app_frames"] == [{"file": "Old.scala", "line": 3, "method": None, "class": None}]

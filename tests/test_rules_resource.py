@@ -16,7 +16,9 @@ def test_r006_fires_on_real_config_shape(tmp_path):
     f = [x for x in run_rules(ctx)[0] if x.rule_id == "R006"]
     assert f and f[0].severity == Severity.CRITICAL and "201" in f[0].detail
     assert f[0].config_changes["spark.dynamicAllocation.enabled"] == "true"
-    assert f[0].config_changes["spark.executor.instances"] == "26"
+    # #6: dynamic allocation with a cap, never a contradicting fixed executor count
+    assert f[0].config_changes["spark.dynamicAllocation.maxExecutors"] == "26"
+    assert "spark.executor.instances" not in f[0].config_changes
 
 
 def test_r006_quiet_with_dynamic_allocation(tmp_path):
@@ -115,3 +117,72 @@ def test_sorting():
     fs = [Finding("R2", "c", Severity.INFO, "", "", ""), Finding("R9", "c", Severity.CRITICAL, "", "", ""),
           Finding("R1", "c", Severity.INFO, "", "", "")]
     assert [f.rule_id for f in base._sorted(fs)] == ["R9", "R1", "R2"]
+
+
+# ---- final-review fixes --------------------------------------------------------
+def _serverless_e2e_ctx(tmp_path, max_cpu="8 vCPU"):
+    """The E2E Serverless shape: 1 executor x 4 cores, 1000-task stages, max 8 vCPU."""
+    from emrscope.model import Platform, Run, RunRef
+
+    b = EventLogBuilder().executor("1", 4, 0, 600_000)
+    for sid in (0, 1):
+        b = b.stage(sid, [TaskSpec(duration_ms=40)] * 1000)
+    b = b.end(600_000)
+    run = Run(ref=RunRef(Platform.SERVERLESS, "00g1", "00ga"), name="native-multiday-parity",
+              state="SUCCESS", details={"maximum_capacity": {"cpu": max_cpu, "memory": "32 GB"},
+                                        "initial_capacity": {}, "auto_stop": {}})
+    conf = {"spark.dynamicAllocation.enabled": "false", "spark.executor.instances": "1",
+            "spark.executor.cores": "4", "spark.default.parallelism": "8"}
+    return ctx_from(b, tmp_path, conf=conf, run=run)
+
+
+def test_merged_block_is_consistent_for_the_e2e_serverless_shape(tmp_path):
+    from emrscope.report import merged_config_changes
+
+    findings, errors = run_rules(_serverless_e2e_ctx(tmp_path))
+    assert errors == []
+    r006 = next(f for f in findings if f.rule_id == "R006")
+    assert r006.config_changes == {"spark.dynamicAllocation.enabled": "true",
+                                   "spark.dynamicAllocation.maxExecutors": "2"}  # 8 vCPU / 4
+    assert "maximumCapacity" in r006.recommendation
+    merged = merged_config_changes(findings)
+    assert merged["spark.dynamicAllocation.enabled"] == "true"
+    assert merged["spark.dynamicAllocation.maxExecutors"] == "2"
+    assert "spark.executor.instances" not in merged
+    assert merged["spark.default.parallelism"] == "24"  # 3 x 2 executors x 4 cores
+    assert "spark.sql.adaptive.coalescePartitions.enabled" not in merged  # AQE default on
+
+
+def test_r006_uncapped_when_capacity_unknown(tmp_path):
+    ctx = _serverless_e2e_ctx(tmp_path, max_cpu=None)
+    r006 = next(f for f in run_rules(ctx)[0] if f.rule_id == "R006")
+    assert r006.config_changes["spark.dynamicAllocation.maxExecutors"] == "50"
+
+
+def test_r006_tie_break_picks_lowest_stage_id(tmp_path):
+    b = (EventLogBuilder().executor("1", 4, 0, 600_000)
+         .stage(9, [TaskSpec()] * 201).stage(3, [TaskSpec()] * 201).end(600_000))
+    conf = {"spark.dynamicAllocation.enabled": "false", "spark.executor.instances": "1",
+            "spark.executor.cores": "4"}
+    f = ids(ctx_from(b, tmp_path, conf=conf))["R006"]
+    assert f.stage_id == 3
+
+
+def test_r004_empty_app_table_is_quiet():
+    # A log without ApplicationStart leaves `app` empty; a plain select returned no row
+    # and unpacking it raised TypeError.
+    import duckdb
+
+    from emrscope.config import DEFAULT_THRESHOLDS
+    from emrscope.model import Platform, Run, RunRef
+    from emrscope.parse.schema import DDL
+    from emrscope.rules.base import AnalysisContext
+    from emrscope.rules.resource import idle_slots
+
+    db = duckdb.connect()
+    for ddl in DDL:
+        db.execute(ddl)
+    ctx = AnalysisContext(run=Run(ref=RunRef(Platform.PROVISIONED, "j", "s"), name="t",
+                                  state="COMPLETED"), conf={}, db=db, log_matches=[],
+                          metrics={}, thresholds=dict(DEFAULT_THRESHOLDS))
+    assert idle_slots(ctx) == []

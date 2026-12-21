@@ -12,6 +12,12 @@ import pyarrow as pa
 from .reader import EventStream
 from .schema import ARROW_SCHEMAS, COLUMN_NAMES, DDL
 
+MAX_CALL_STACK = 16 * 1024  # characters of a stage's Details (call stack) kept
+# The layout of the tables load_event_log writes. Bump it whenever a table or column is added
+# or changes meaning: analyze.py rebuilds a cached events.duckdb with another (or no)
+# version from the event-log files already on disk. 2: stage_sql and stages.call_stack.
+SCHEMA_VERSION = 2
+
 _SQL_START = "SparkListenerSQLExecutionStart"
 _SQL_END = "SparkListenerSQLExecutionEnd"
 
@@ -28,6 +34,9 @@ class LoadResult:
     unknown_events: int
     malformed_lines: int
     bad_events: int = 0
+    bad_rows: int = 0  # rows dropped because DuckDB/Arrow rejected them at insert time
+    # SCHEMA_VERSION of the loader that wrote db_path; None for caches written before it.
+    schema_version: int | None = None
 
 
 def open_db(db_path: Path) -> duckdb.DuckDBPyConnection:
@@ -86,9 +95,10 @@ def _coerce(value, arrow_type):
     return _to_str(value)
 
 
-def _flush(con, table: str, rows: list[tuple]) -> None:
-    if not rows:
-        return
+_INSERT_ERRORS = (duckdb.Error, pa.ArrowException, TypeError, ValueError, OverflowError)
+
+
+def _insert(con, table: str, rows: list[tuple]) -> None:
     schema = ARROW_SCHEMAS[table]
     types = [f.type for f in schema]
     cols = list(zip(*[tuple(_coerce(v, t) for v, t in zip(r, types)) for r in rows]))
@@ -97,7 +107,40 @@ def _flush(con, table: str, rows: list[tuple]) -> None:
         schema=schema,
     )
     con.execute(f"INSERT INTO {table} SELECT * FROM batch_tbl")
-    rows.clear()
+
+
+def _insert_good(con, table: str, rows: list[tuple]) -> int:
+    """Insert rows; if the batch is rejected, bisect it so only the offending rows are
+    dropped. Returns the number of dropped rows. Each INSERT is atomic, so a failed half
+    leaves nothing behind."""
+    try:
+        _insert(con, table, rows)
+        return 0
+    except _INSERT_ERRORS:
+        if len(rows) == 1:
+            return 1
+    mid = len(rows) // 2
+    return _insert_good(con, table, rows[:mid]) + _insert_good(con, table, rows[mid:])
+
+
+def _flush(con, table: str, rows: list[tuple]) -> int:
+    """Insert and always clear the buffer; returns the number of rows dropped."""
+    if not rows:
+        return 0
+    try:
+        return _insert_good(con, table, rows)
+    finally:
+        rows.clear()
+
+
+def _call_stack(details) -> str | None:
+    """Stage Info "Details", at most MAX_CALL_STACK characters, cut at a whole line."""
+    if not isinstance(details, str) or not details.strip():
+        return None
+    if len(details) <= MAX_CALL_STACK:
+        return details
+    cut = details[:MAX_CALL_STACK]
+    return cut[:cut.rfind("\n")] if "\n" in cut else cut
 
 
 def _get(d, *keys):
@@ -138,12 +181,13 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
     env: dict[str, str] = {}
     executors: dict[str, dict] = {}
     jobs: dict[int, dict] = {}
+    job_stages: dict[int, list[int]] = {}
     stages: dict[tuple, dict] = {}
     sql_exec: dict[int, dict] = {}
     plan_nodes: list[tuple] = []
     peaks: dict[str, list] = {}
     task_rows: list[tuple] = []
-    event_count = unknown = bad_events = 0
+    event_count = unknown = bad_events = bad_rows = 0
     app_end_seen = is_streaming = False
 
     con = duckdb.connect(str(tmp))
@@ -185,8 +229,12 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
                     e["removed_ms"] = ev.get("Timestamp")
                     e["removed_reason"] = ev.get("Removed Reason")
                 elif short == "SparkListenerJobStart":
-                    jobs[_req_id(ev.get("Job ID"))] = dict(submit_ms=ev.get("Submission Time"),
-                                                  end_ms=None, succeeded=None)
+                    jid = _req_id(ev.get("Job ID"))
+                    sids = ev.get("Stage IDs")
+                    sids = [_to_int(x) for x in sids] if isinstance(sids, list) else []
+                    jobs[jid] = dict(submit_ms=ev.get("Submission Time"), end_ms=None,
+                                     succeeded=None)
+                    job_stages[jid] = sorted({x for x in sids if x is not None})
                 elif short == "SparkListenerJobEnd":
                     j = jobs.setdefault(_req_id(ev.get("Job ID")), dict(submit_ms=None))
                     j["end_ms"] = ev.get("Completion Time")
@@ -196,8 +244,12 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
                     si = ev.get("Stage Info") or {}
                     key = (_req_id(si.get("Stage ID")), _to_int(si.get("Stage Attempt ID")))
                     s = stages.setdefault(key, dict(name=None, num_tasks=None, submit_ms=None,
-                                                    complete_ms=None, failure_reason=None))
+                                                    complete_ms=None, failure_reason=None,
+                                                    call_stack=None))
                     s["name"] = si.get("Stage Name", s["name"])
+                    s["call_stack"] = s["call_stack"] or _call_stack(si.get("Details"))
+                    if short.endswith("Submitted"):
+                        s["sql_id"] = _to_int(_get(ev, "Properties", "spark.sql.execution.id"))
                     s["num_tasks"] = si.get("Number of Tasks", s["num_tasks"])
                     s["submit_ms"] = si.get("Submission Time", s["submit_ms"])
                     if short.endswith("Completed"):
@@ -228,8 +280,6 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
                         tm.get("Peak Execution Memory"),
                     ))
                     _bump_peak(peaks, ti.get("Executor ID"), ev.get("Task Executor Metrics"))
-                    if len(task_rows) >= batch_size:
-                        _flush(con, "tasks", task_rows)
                 elif short == "SparkListenerStageExecutorMetrics":
                     _bump_peak(peaks, ev.get("Executor ID"), ev.get("Executor Metrics"))
                 elif short == _SQL_START:
@@ -256,8 +306,12 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
                     unknown += 1
             except (TypeError, ValueError, KeyError, AttributeError):
                 bad_events += 1
+            # Outside the per-event try: a rejected batch must not count as a bad event
+            # or stay in the buffer to be retried with every following event.
+            if len(task_rows) >= batch_size:
+                bad_rows += _flush(con, "tasks", task_rows)
 
-        _flush(con, "tasks", task_rows)
+        bad_rows += _flush(con, "tasks", task_rows)
         small = {
             "app": [tuple(app.get(c) for c in COLUMN_NAMES["app"])] if app else [],
             "env_config": list(env.items()),
@@ -266,15 +320,19 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
                           for k, e in executors.items()],
             "jobs": [(k, j.get("submit_ms"), j.get("end_ms"), j.get("succeeded"))
                      for k, j in jobs.items()],
+            "job_stages": [(j, sid) for j, sids in job_stages.items() for sid in sids],
+            "stage_sql": [(sid, att, s["sql_id"]) for (sid, att), s in stages.items()
+                          if s.get("sql_id") is not None],
             "stages": [(k[0], k[1], s["name"], s["num_tasks"], s["submit_ms"],
-                        s["complete_ms"], s["failure_reason"]) for k, s in stages.items()],
+                        s["complete_ms"], s["failure_reason"], s["call_stack"])
+                       for k, s in stages.items()],
             "executor_peaks": [(k, v[0], v[1]) for k, v in peaks.items()],
             "sql_executions": [(k, x.get("description"), x.get("start_ms"), x.get("end_ms"),
                                 x.get("physical_plan")) for k, x in sql_exec.items()],
             "sql_plan_nodes": plan_nodes,
         }
         for table, rows in small.items():
-            _flush(con, table, rows)
+            bad_rows += _flush(con, table, rows)
         con.close()
         os.replace(tmp, db_path)
     except BaseException:
@@ -290,5 +348,6 @@ def load_event_log(paths: Sequence[Path], db_path: Path, batch_size: int = 50_00
         spark_version=app.get("spark_version"),
         complete=app_end_seen and not stream.in_progress and not stream.truncated,
         is_streaming=is_streaming, event_count=event_count, unknown_events=unknown,
-        malformed_lines=stream.malformed_lines, bad_events=bad_events,
+        malformed_lines=stream.malformed_lines, bad_events=bad_events, bad_rows=bad_rows,
+        schema_version=SCHEMA_VERSION,
     )

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, AuthRequiredError, getJob, getRuns, startAnalyze } from "./api";
+import {
+  ApiError, AuthRequiredError, chatRun, diagnoseRun, getJob, getProfiles, getResult, getRuns, startAnalyze,
+} from "./api";
 
 function respond(status: number, body: unknown) {
   const fetchMock = vi.fn().mockResolvedValue(
@@ -76,5 +78,48 @@ describe("api", () => {
     const fetchMock = respond(200, { job_id: "a/b" });
     await getJob("a/b");
     expect(fetchMock.mock.calls[0][0]).toBe("/api/jobs/a%2Fb");
+  });
+
+  it("sends X-Emrscope: 1 on every request, alongside call-specific headers", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response("[]", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await getProfiles();
+    await getRuns({ since: "1h" });
+    await getResult("j-ABC__s-XYZ");
+    await startAnalyze({ ref: "j-ABC/s-XYZ" });
+    await diagnoseRun("j-ABC__s-XYZ");
+    await diagnoseRun("j-ABC__s-XYZ", true);
+    await chatRun("j-ABC__s-XYZ", { question: "Stage 1?", history: [], analysed_at: "t1", traces: true,
+      source: { repo: "dca-data-merger", sha: "a".repeat(40) } });
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init.headers["X-Emrscope"]).toBe("1");
+    }
+    expect(fetchMock.mock.calls[3][1].headers["Content-Type"]).toBe("application/json");
+    expect(fetchMock.mock.calls[4][1].headers["X-EMRScope-Copilot"]).toBe("confirm");
+    expect(fetchMock.mock.calls[5][1].headers["X-EMRScope-Copilot"]).toBe("confirm-traces");
+    expect(fetchMock.mock.calls[6][1].headers["X-EMRScope-Copilot"]).toBe("confirm-traces-source");
+  });
+
+  it("returns per-platform warnings and the continuation token for the selected discovery window", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify([]), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emrscope-Warnings": JSON.stringify(["serverless runs unavailable: EndpointConnectionError"]),
+        "X-EMRScope-Older": "next-window",
+      },
+    })));
+    const runs = await getRuns({ since: "7d", window: true, older: "opaque+cursor" });
+    expect(fetch).toHaveBeenCalledWith("/api/runs?since=7d&older=opaque%2Bcursor&window=true", expect.anything());
+    expect([...runs]).toEqual([]);
+    expect(runs.older).toBe("next-window");
+    expect(runs.warnings).toEqual(["serverless runs unavailable: EndpointConnectionError"]);
+  });
+
+  it("ignores a malformed warnings header", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]", {
+      status: 200, headers: { "X-Emrscope-Warnings": "not json" },
+    })));
+    expect((await getRuns({})).warnings).toBeUndefined();
   });
 });

@@ -7,16 +7,14 @@ interface Props {
   profile: string;
 }
 
-const RESTART = "or re-export fresh temporary credentials and restart ";
-
 export default function AuthBanner({ error, profile }: Props) {
   const hint = error.hint;
   switch (error.kind) {
     case "expired":
+      if (!profile) return <p role="alert">Choose Reconnect and paste fresh temporary AWS credentials for this environment.</p>;
       return (
         <div className="banner banner-critical" role="alert">
           <p>Your AWS SSO session expired — run <code>{hint ?? "aws sso login"}</code></p>
-          {!profile && <p>{RESTART}<code>emrscope ui</code></p>}
         </div>
       );
     case "denied":

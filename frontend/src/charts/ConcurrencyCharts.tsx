@@ -45,16 +45,22 @@ function ConcurrencyTip({ active, payload }: TooltipContentProps) {
   );
 }
 
-export default function ConcurrencyCharts({ concurrency, executors, t0, endS }: {
+export default function ConcurrencyCharts({ concurrency, executors, t0, domain }: {
   concurrency: ConcurrencyPoint[];
   executors: ExecutorPoint[];
   t0: number;
-  /** Shared time-axis end, in seconds from t0. */
-  endS: number;
+  domain: [number, number];
 }) {
-  const rows = mergeSeries(concurrency, executors, t0);
-  if (rows.length === 0) return null;
-  const domain: [number, number] = [0, Math.max(endS, rows[rows.length - 1].t)];
+  const all = mergeSeries(concurrency, executors, t0);
+  if (!all.length) return null;
+  const [start, end] = domain;
+  const rows = all.filter(r => r.t >= start && r.t <= end);
+  // A step series holds its last value across both zoom boundaries.
+  const prior = all.filter(r => r.t < start).pop();
+  if (prior && rows[0]?.t !== start) rows.unshift({ ...prior, t: start });
+  const last = rows[rows.length - 1];
+  if (last && last.t < end) rows.push({ ...last, t: end });
+  if (!rows.length) return <p>No concurrency samples in this window.</p>;
   const common = {
     responsive: true,
     data: rows,

@@ -38,11 +38,11 @@ function StageTip({ active, payload }: TooltipContentProps) {
   );
 }
 
-export default function StageTimeline({ stages, t0, endS }: {
+export default function StageTimeline({ stages, t0, domain, onSelect }: {
   stages: StagePoint[];
   t0: number;
-  /** Shared time-axis end, in seconds from t0. */
-  endS: number;
+  domain: [number, number];
+  onSelect: (stage: StagePoint) => void;
 }) {
   const all = toRows(stages, t0);
   if (all.length === 0) return null;
@@ -57,10 +57,11 @@ export default function StageTimeline({ stages, t0, endS }: {
         style={{ width: "100%", height: rows.length * ROW_PX + AXIS_BAND_PX }}
         margin={{ top: 4, right: 32, bottom: 4, left: 4 }}>
         <CartesianGrid horizontal={false} stroke={COLOR.grid} />
-        <XAxis type="number" domain={[0, endS]} tickFormatter={fmtSeconds} {...AXIS_PROPS} />
+        <XAxis type="number" domain={domain} allowDataOverflow tickFormatter={fmtSeconds} {...AXIS_PROPS} />
         <YAxis type="category" dataKey="label" width={72} {...AXIS_PROPS} />
         <Tooltip content={StageTip} cursor={{ fill: COLOR.hover }} isAnimationActive={false} />
         <Bar dataKey="range" name="Stage" fill={COLOR.series1} barSize={16} radius={4}
+          cursor="pointer" onClick={(_, i) => { if (rows[i]?.durationMs > 0) onSelect(rows[i].stage); }}
           minPointSize={2} isAnimationActive={false} />
       </BarChart>
       <TableView caption="Stage timeline" rows={all} rowKey={(r) => r.label}

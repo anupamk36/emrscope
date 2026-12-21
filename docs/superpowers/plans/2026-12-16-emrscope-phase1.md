@@ -812,6 +812,108 @@ User request (2026-12-16): "add charts and graphs and make the diagnosis visual"
 
 ---
 
+### Task 20: Source-aware diagnosis — full call stacks, deployed commit, stage S3 paths, method code to Copilot
+
+User request (2026-12-16): "Let's implement these", which covers all four gaps in how the Copilot chat links stages to source. User decisions:
+- They have **Copilot Enterprise**, so sending source code and S3 paths to Copilot is approved.
+- **Code scope = enclosing methods.**
+
+This task builds on the user's own source-mapping work:
+- `api/source.py` (`nearby_operations`);
+- in `api/app.py`: `_github`, `_source_sites`, `_source_context`, `SourcePin`, the `/api/source/{repo}/branches` and `/api/results/{run_key}/source/{repo}/{sha}` routes, and the `/chat` route with its `x-emrscope-copilot` consent levels `confirm[-traces][-source]`;
+- `frontend/src/components/tabs/StageSource.tsx` and `CopilotDiagnosis.tsx`.
+
+Extend it; don't replace it. GitHub access stays read-only through the `gh` CLI wrapper `_github`, and the owner stays `_SOURCE_OWNER`.
+
+Real data this task must handle. `Stage Info.Details` for EC2 stage 241 (`save at IOOperations.scala:21`) is a newline-separated stack:
+```
+org.apache.spark.sql.DataFrameWriter.save(DataFrameWriter.scala:244)
+com.roche.classifier.logic.IOOperations$.sinkDF(IOOperations.scala:21)
+com.roche.classifier.logic.ClassifyData$.$anonfun$processGenericData$13(ClassifyData.scala:307)
+scala.runtime.java8.JFunction0$mcV$sp.apply(JFunction0$mcV$sp.java:23)
+scala.util.Try$.apply(Try.scala:213)
+com.roche.classifier.logic.ClassifyData$.$anonfun$processGenericData$12(ClassifyData.scala:307)
+scala.collection.immutable.List.foreach(List.scala:431)
+com.roche.classifier.logic.ClassifyData$.processGenericData(ClassifyData.scala:299)
+com.roche.classifier.Main$.performEntityProcessing(Main.scala:149)
+com.roche.classifier.Main$.main(Main.scala:77)
+com.roche.classifier.Main.main(Main.scala)
+java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+org.apache.spark.deploy.SparkSubmit.doSubmit(SparkSubmit.scala:92)
+```
+- **Version tags.** Run tags carry `ris_dp_version=2.5.0`. Spark app names end in the version: `DataClassified-2.5.0`, `Producer-2.4.0`.
+- **Git tags.** The repos `dca-data-classifier` and `dca-data-producer` have git tags `v2.5.0`, `v2.5.0-rc.1`, `v2.4.0`, and so on.
+
+**Files:**
+- Modify `parse/schema.py` and `parse/loader.py`, `summaries.py`, `api/source.py`, `api/app.py`, `api/context.py` and `api/drilldown.py`.
+- Modify the `api/diagnosis.py` prompt.
+- Modify `frontend/src/{types,api}.ts`, `components/tabs/StageSource.tsx`, `components/StageDrilldown.tsx` and `components/CopilotDiagnosis.tsx`.
+- Tests: `tests/test_source.py` (new), plus additions to `tests/test_api.py`, `tests/test_summaries.py`, `tests/test_drilldown.py`, `tests/test_loader.py` and the vitest specs.
+
+**1. Full call stack per stage**
+- The `stages` table gains `call_stack` (VARCHAR). It is filled from `Stage Info.Details` on StageSubmitted or StageCompleted, whichever has it, truncated to 16 KiB.
+- An older cache without the column must still work: every reader checks the column and falls back to the single call site in the stage name.
+- `app_frames(call_stack) -> list[{file, line, method, class}]` goes in `api/source.py` or a small shared module. It keeps only application frames, in stack order (innermost first), deduplicated on (file, line), with at most 8 per stage.
+  - **Framework frames are dropped.** Drop any frame whose class starts with one of `org.apache.spark.`, `org.apache.hadoop.`, `scala.`, `java.`, `javax.`, `jdk.`, `sun.`, `py4j.`, `com.amazonaws.`, `software.amazon.`, `com.databricks.`, `io.delta.`. Also drop any frame without a `file:line`, such as `(Native Method)` or `(Main.scala)`.
+  - **Method names are cleaned.** `$anonfun$processGenericData$13` becomes `processGenericData`, and a trailing `$` on the class is removed.
+  - **Python frames** in the stage-name call-site form `file.py:line` are kept.
+- Summaries stage rows gain `app_frames` with this cap (8 per stage). The stage `name` is unchanged.
+
+**2. Deployed commit**
+- `deployed_version(report) -> str | None` reads `run.tags.ris_dp_version` first, then the trailing `-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$` of the Spark app name (`event_log.app_name`), then of `run.name`.
+- New route `GET /api/results/{run_key}/source/{repo}/deployed` returns `{version, version_source: "ris_dp_version"|"app_name"|"run_name", tag, sha}`:
+  - It resolves git tag `v{version}`, then `{version}`, through `_github(repo, "git/ref/tags/<tag>")`.
+  - An annotated tag (`object.type == "tag"`) is peeled through `git/tags/<sha>` to its commit.
+  - It returns 404 `No tag v2.5.0 in <repo>` when neither exists, and 404 when there is no version.
+- `StageSource.tsx` tries the deployed commit first and pins it automatically, labelled `Deployed version v2.5.0 (from ris_dp_version)`. The branch picker stays as a manual override, labelled "Deployment match unverified" as today.
+- `SourcePin` gains `commit_source: Literal["version_tag", "branch"] = "branch"`. `stage_source.deployment_verified` is true only for `version_tag`.
+
+**3. S3 inputs and outputs per stage, computed on demand from `events.duckdb` and never stored in result.json**
+- `stage_io_paths(con, stage_id) -> {reads: [...], writes: [...], scope: "sql_execution", truncated: bool}`.
+  - It finds the stage's SQL execution(s) through `stage_sql`, then extracts URIs matching `(?:s3a?|s3n|hdfs|file)://[^\s,\]\)\}'"]+` from `sql_plan_nodes.simple_string` and from `sql_executions.physical_plan`.
+  - **Reads:** scan nodes (`FileScan`, `Scan`, and `Location:` / `InMemoryFileIndex` text).
+  - **Writes:** `InsertIntoHadoopFsRelationCommand`, `SaveIntoDataSourceCommand`, `WriteFiles`, `CreateDataSourceTableAsSelectCommand`, `AppendData`/`OverwriteByExpression`, and `path` options.
+  - Paths are deduplicated, sorted, and capped at 20 per list.
+  - The work happens in DuckDB or on the text of that execution only, never on all rows.
+  - A stage with no SQL execution returns empty lists.
+- The drill-down response gains `io_paths`. `StageDrilldown.tsx` shows "Data read" / "Data written" lists with the note "from this stage's SQL execution; a stage may touch only some of them".
+- Copilot: `local_context` adds `stage_io_paths` for the focused stages (at most 3), each with its `scope`.
+
+**4. Method code to Copilot** (only for a `/chat` request carrying a `source` pin, which already requires the `confirm…-source` consent)
+- For the focused stage, take its `app_frames`, or fall back to the stage-name call site. Keep the frames whose filename matches exactly one blob in the pinned tree, which reuses the `_source_sites` matching. Use up to **4 frames**.
+- For each frame, fetch the blob (each at most 512 KiB, as today). Send **the whole enclosing method** containing the call line:
+  - Use the pygments lexer already in `source.py` to find the nearest preceding `def`/`fun`/method or `class`/`object` boundary.
+  - Find its end by brace balance for Scala, Java and Kotlin, and by indentation for Python.
+  - **Cap 120 lines per frame**, centred on the call line when the method is longer, with `truncated: true`.
+  - **Cap 24 KiB total** across frames. Frames beyond the cap get `code_omitted: "size cap"`.
+- Each frame is sent as `{file, path, line, method, start_line, end_line, truncated, code}`, where `code` is the text with secrets redacted by `redact_text`. Keep `nearby_candidates` per frame.
+- `stage_source` becomes `{stage_id, attempt, commit_sha, commit_source, deployment_verified, frames: [...], shuffle_read_bytes, shuffle_write_bytes}`. Keep `call_site_line` for the innermost frame, for compatibility.
+- Code is never stored, logged or put in result.json. It is fetched per request.
+- `source.py`'s docstring changes to reflect that code is sent only under source consent.
+- `diagnosis.py` prompt changes:
+  - Replace "Never return source text"/"For code attribution use only stage_source … nearby_candidates" with instructions to use `stage_source.frames[].code`, trace dataflow from the innermost frame (the I/O call) outwards to the business logic, and cite file:line.
+  - Suggest concrete code changes, such as broadcast, filter or select before join, repartition by key, cache reuse, or avoiding `collect()`/`count()`/`isEmpty()` actions that recompute lineage. Give each with the stage metric that should improve.
+  - Respect `deployment_verified`, and use `stage_io_paths` when talking about data.
+  - Keep the existing rules: untrusted text, no invented metrics, distinguish read/write shuffle.
+- `CopilotDiagnosis.tsx`'s source-consent wording states that the enclosing methods of the stage's call stack, up to 4 and 24 KiB, plus the stage's S3 paths, are sent.
+
+**Tests (write them first; they must fail before the change):**
+- `test_loader_keeps_stage_call_stack`: an EventLogBuilder stage with `Details` gives `stages.call_stack`. An old DB without the column still produces summaries.
+- `test_app_frames_filters_framework_and_cleans_names`: uses the stack above and expects `[IOOperations.sinkDF:21, ClassifyData.processGenericData:307, ClassifyData.processGenericData:299, Main.performEntityProcessing:149, Main.main:77]`.
+- `test_deployed_version_sources`: covers the tag, the app name and the run name.
+- `test_deployed_route_peels_annotated_tag_and_404s`: uses a fake `_github`.
+- `test_stage_io_paths_reads_writes_capped`.
+- `test_enclosing_method_scala_python_capped`: brace and indent, a 300-line method capped to 120 around the line, and the 24 KiB total cap.
+- `test_chat_source_sends_frames_code_redacted`: a secret in the code is redacted, a branch pin gives `deployment_verified` False, a tag pin gives True, and nothing is written to result.json.
+- `test_chat_without_source_consent_sends_no_code`.
+- vitest:
+  - StageSource auto-pins the deployed tag and falls back to the branch picker on 404;
+  - StageDrilldown shows the call chain with GitHub links and the read/write paths.
+
+**Verification:** `uv run pytest -q` and `npx vitest run` both pass in full, and `make ui-build` succeeds. No AWS calls; GitHub is faked in tests.
+
+---
+
 ## Self-review notes
 - Spec coverage for Phase 1: auth (T4), collect both platforms + S3-first + fallback (T8, T9, T9b, spike T1), parser (T5, T6), log scanner (T7), unified run model (T3), rule categories resource/skew/config/SQL/timeline/failure/contention (T10–T13), CLI and terminal/JSON report (T14, T15), doctor (T14), IAM template (T15), UI job browser + per-execution report (T16, T17).
 - Deferred by design to Phase 2+: cost and waste $, score, results store, history/fleet, `cluster` report, Serverless-vs-provisioned what-if, dashboard, AI.

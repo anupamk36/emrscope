@@ -14,6 +14,7 @@ export default function ConfigTable({ conf }: { conf: Record<string, string> }) 
         <input type="search" aria-label="Filter config" placeholder="Filter by key or value"
           value={query} onChange={(e) => setQuery(e.target.value)} />
       </div>
+      <p className="muted tab-hint">{rows.length} of {Object.keys(conf).length} settings</p>
       <table className="kv config-table" aria-label="Effective config">
         <thead>
           <tr>

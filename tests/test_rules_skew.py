@@ -137,3 +137,16 @@ def test_s007_small_output_files(tmp_path):
 def test_quiet_on_empty_tables(tmp_path):
     ctx = ctx_from(EventLogBuilder().end(1), tmp_path)
     assert [x for x in run_rules(ctx)[0] if x.rule_id.startswith("S0")] == []
+
+
+def test_s004_coalesce_change_only_when_aqe_on_and_coalescing_off(tmp_path):
+    b = EventLogBuilder().stage(0, [TaskSpec(duration_ms=50)] * 300).end(1)
+    key = "spark.sql.adaptive.coalescePartitions.enabled"
+    cases = [({}, {}), ({key: "false"}, {key: "true"}),
+             ({"spark.sql.adaptive.enabled": "false"}, {}),
+             ({"spark.sql.adaptive.enabled": "false", key: "false"}, {})]
+    for i, (conf, changes) in enumerate(cases):
+        (f,) = by_id(ctx_from(b, tmp_path / str(i), conf=conf), "S004")
+        assert f.config_changes == changes, conf
+    (f,) = by_id(ctx_from(b, tmp_path / "x", conf={"spark.sql.adaptive.enabled": "false"}), "S004")
+    assert "spark.sql.adaptive.enabled=true" in f.recommendation

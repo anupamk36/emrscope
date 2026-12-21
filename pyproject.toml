@@ -5,8 +5,11 @@ description = "Analyse AWS EMR Spark runs"
 requires-python = ">=3.11"
 dependencies = [
     "boto3", "duckdb", "pyarrow", "orjson", "zstandard", "lz4",
-    "typer", "rich", "pyyaml", "requests", "fastapi", "uvicorn",
+    "typer", "rich", "pygments", "pyyaml", "requests", "fastapi", "uvicorn",
 ]
+
+[project.optional-dependencies]
+copilot = ["microsoft-copilot-sdk==2.0.14", "truststore"]
 
 [project.scripts]
 emrscope = "emrscope.cli:app"

@@ -65,17 +65,19 @@ class EventLogBuilder:
             self._events.append(ev)
         return self
 
-    def stage(self, stage_id, tasks, name="stage", attempt=0, failure_reason=None):
+    def stage(self, stage_id, tasks, name="stage", attempt=0, failure_reason=None,
+              details="", sql_id=None):
         info = {"Stage ID": stage_id, "Stage Attempt ID": attempt, "Stage Name": name,
                 "Number of Tasks": len(tasks), "RDD Info": [], "Parent IDs": [],
-                "Details": "", "Accumulables": []}
+                "Details": details, "Accumulables": []}
         launches = [t.launch_ms for t in tasks]
         finishes = [t.launch_ms + t.duration_ms for t in tasks]
         sub = min(launches) if tasks else 0
         comp = max(finishes) if tasks else 0
         self._events.append({"Event": "SparkListenerStageSubmitted",
                              "Stage Info": {**info, "Submission Time": sub},
-                             "Properties": {}})
+                             "Properties": {} if sql_id is None else
+                             {"spark.sql.execution.id": str(sql_id)}})
         for idx, t in enumerate(tasks):
             tid = self._next_task_id
             self._next_task_id += 1

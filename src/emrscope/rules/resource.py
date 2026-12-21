@@ -1,10 +1,13 @@
 """Resource rules R001-R006."""
 from __future__ import annotations
 
+import re
 from math import ceil
 
+from ..model import Platform
 from ..units import fmt_bytes
 from .base import AnalysisContext, Finding, Severity, rule
+from .metrics import app_window, cpu_efficiency, gc_ratio, slot_utilisation
 
 MB = 2**20
 
@@ -67,16 +70,14 @@ def memory_pressure(ctx):
         "Increase spark.executor.memory or spark.sql.shuffle.partitions, or reduce "
         "per-task data volume.",
         evidence={"disk_spill_bytes": spill, "peak_heap_bytes": peak,
-                  "executor_memory_mb": mem, "ratio": ratio})]
+                  "executor_memory_mb": mem, "ratio": ratio},
+        confidence="likely" if high and spill > 0 else "possible")]
 
 
 @rule("R003", "resource")
 def low_cpu_efficiency(ctx):
-    cpu, run = _one(ctx, "select sum(cpu_ns), sum(run_ms) from tasks where cpu_ns is not null")
-    if cpu is None or not run:
-        return []
-    eff = (cpu / 1e6) / run
-    if eff >= ctx.thresholds["cpu_eff_low"]:
+    eff = cpu_efficiency(ctx.db)
+    if eff is None or eff >= ctx.thresholds["cpu_eff_low"]:
         return []
     return [Finding(
         "R003", "resource", Severity.WARNING, "Low CPU efficiency",
@@ -88,19 +89,13 @@ def low_cpu_efficiency(ctx):
 
 @rule("R004", "resource")
 def idle_slots(ctx):
-    start, end = _one(ctx, "select start_ms, end_ms from app")
-    if end is None:
-        end = _one(ctx, "select max(finish_ms) from tasks")[0]
+    start, end = app_window(ctx.db)
     if start is None or end is None or end - start < ctx.thresholds["min_app_duration_ms"]:
         return []
-    default_cores = ctx.conf_int("spark.executor.cores", 1)
-    busy = _one(ctx, "select coalesce(sum(finish_ms - launch_ms), 0) from tasks")[0]
-    avail = ctx.db.execute(
-        "select coalesce(sum(coalesce(cores, ?) * (coalesce(removed_ms, ?) - added_ms)), 0) "
-        "from executors", [default_cores, end]).fetchone()[0]
-    if not avail or avail <= 0:
+    slots = slot_utilisation(ctx.db, ctx.conf, end)
+    if slots is None:
         return []
-    util = busy / avail
+    util, busy, avail = slots
     if util >= ctx.thresholds["slot_util_low"]:
         return []
     return [Finding(
@@ -112,10 +107,10 @@ def idle_slots(ctx):
 
 @rule("R005", "resource")
 def high_gc(ctx):
-    gc, run = _one(ctx, "select sum(gc_ms), sum(run_ms) from tasks")
-    if gc is None or not run:
+    measured = gc_ratio(ctx.db)
+    if measured is None:
         return []
-    ratio = gc / run
+    ratio, gc, run = measured
     if ratio <= ctx.thresholds["gc_ratio_high"]:
         return []
     return [Finding(
@@ -123,6 +118,18 @@ def high_gc(ctx):
         f"GC consumed {ratio:.0%} of task run time.",
         "Increase executor memory, reduce cores per executor, or reduce object churn.",
         evidence={"gc_ratio": ratio, "gc_ms": int(gc), "run_ms": int(run)})]
+
+
+def _serverless_max_executors(ctx: AnalysisContext, cores: int) -> int | None:
+    """Executors that fit the Serverless application's maximumCapacity cpu, if known."""
+    run = ctx.run
+    if run is None or run.ref.platform != Platform.SERVERLESS:
+        return None
+    cpu = ((run.details or {}).get("maximum_capacity") or {}).get("cpu")
+    m = re.match(r"\s*(\d+(?:\.\d+)?)", str(cpu or ""))
+    if not m:
+        return None
+    return max(int(float(m[1]) // cores), 1)
 
 
 @rule("R006", "resource")
@@ -134,19 +141,30 @@ def under_parallelism(ctx):
         return []
     cores = _cores(ctx)
     slots = instances * cores
-    row = _one(ctx, "select stage_id, num_tasks from stages order by num_tasks desc limit 1")
+    row = _one(ctx, "select stage_id, num_tasks from stages "
+                    "order by num_tasks desc nulls last, stage_id limit 1")
     if row is None or row[1] is None:
         return []
     stage_id, n = int(row[0]), int(row[1])
     if n <= ctx.thresholds["queued_task_factor"] * slots:
         return []
-    target = min(ceil(n / (cores * 2)), 50)
+    wanted = min(ceil(n / (cores * 2)), 50)
+    cap = _serverless_max_executors(ctx, cores)
+    target = wanted if cap is None else min(wanted, cap)
+    rec = f"Enable dynamic allocation with spark.dynamicAllocation.maxExecutors={target}"
+    if target < wanted:
+        rec += (f" (the application's maximumCapacity fits {cap} executor(s) of {cores} "
+                f"cores; raise maximumCapacity to allow up to {wanted})")
+    evidence = {"instances": instances, "total_slots": slots, "max_stage_tasks": n,
+                "executor_cores": cores}
+    if cap is not None:
+        evidence["max_capacity_executors"] = cap
     return [Finding(
         "R006", "resource", Severity.CRITICAL, "Under-parallelised static allocation",
         f"Dynamic allocation is off with {instances} executor(s) ({slots} slots), but stage "
         f"{stage_id} has {n} tasks, so most tasks queue.",
-        "Enable dynamic allocation or raise spark.executor.instances.",
-        evidence={"instances": instances, "total_slots": slots, "max_stage_tasks": n},
+        rec + ".",
+        evidence=evidence,
         config_changes={"spark.dynamicAllocation.enabled": "true",
-                        "spark.executor.instances": str(target)},
+                        "spark.dynamicAllocation.maxExecutors": str(target)},
         stage_id=stage_id)]

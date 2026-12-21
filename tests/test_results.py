@@ -25,7 +25,7 @@ class NoLogCollector:
     def describe(self, ref):
         return Run(ref=ref, name="producer", state="COMPLETED")
 
-    def download_event_log(self, run, dest):
+    def download_event_log(self, run, dest, **kw):
         return None
 
     def download_driver_logs(self, run, dest):

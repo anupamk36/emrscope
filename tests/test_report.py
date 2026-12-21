@@ -50,8 +50,8 @@ def text(res):
 
 def test_render_contains_sections():
     out = text(result())
-    assert "Failure root cause" in out and "spark.dynamicAllocation.enabled" in out
-    order = [out.index(s) for s in ("j-ABC/s-XYZ", "event log incomplete", "Failure root cause",
+    assert "Confidence" in out and "spark.dynamicAllocation.enabled" in out
+    order = [out.index(s) for s in ("j-ABC/s-XYZ", "event log incomplete", "Failure evidence",
                                     "R006", "Recommended config changes")]
     assert order == sorted(order)
     assert "producer [nightly]" in out  # user text is not parsed as markup
@@ -64,7 +64,7 @@ def test_render_reduced_and_unsupported():
                       unsupported_reason="Structured Streaming is not supported",
                       notes=["deep analysis unavailable: do X"]))
     assert "reduced" in out and "Structured Streaming is not supported" in out
-    assert "do X" in out and "Failure root cause" not in out
+    assert "do X" in out and "Failure evidence" not in out
     assert "Recommended config changes" not in out
 
 
@@ -90,3 +90,34 @@ def test_merged_config_changes_most_severe_wins():
         "spark.executor.instances": "50", "a": "crit", "spark.sql.adaptive.enabled": "true",
         "b": "s004", "c": "info"}
     assert merged_config_changes([]) == {}
+
+
+def test_merged_config_drops_instances_when_dynamic_allocation_is_on():
+    findings = [
+        f("R006", Severity.CRITICAL, {"spark.dynamicAllocation.enabled": "true",
+                                      "spark.dynamicAllocation.maxExecutors": "10"},
+          evidence={"executor_cores": 4}),
+        f("C006", Severity.WARNING, {"spark.default.parallelism": "16"},
+          evidence={"executor_cores": 4}),
+        f("X999", Severity.INFO, {"spark.executor.instances": "50"}),
+    ]
+    assert merged_config_changes(findings) == {
+        "spark.dynamicAllocation.enabled": "true", "spark.dynamicAllocation.maxExecutors": "10",
+        "spark.default.parallelism": "120"}
+
+
+def test_merged_config_parallelism_uses_recommended_cores():
+    findings = [
+        f("R006", Severity.CRITICAL, {"spark.dynamicAllocation.enabled": "true",
+                                      "spark.dynamicAllocation.maxExecutors": "2"},
+          evidence={"executor_cores": 8}),
+        f("C001", Severity.WARNING, {"spark.executor.cores": "5"}),
+        f("C006", Severity.WARNING, {"spark.default.parallelism": "16"}),
+    ]
+    assert merged_config_changes(findings)["spark.default.parallelism"] == "30"
+
+
+def test_to_json_includes_the_merged_config_changes():
+    data = json.loads(to_json(result()))
+    assert data["config_changes"] == merged_config_changes(result().findings)
+    assert data["config_changes"]

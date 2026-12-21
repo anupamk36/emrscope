@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Literal, NamedTuple
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import (
     ClientError,
     NoCredentialsError,
@@ -21,6 +22,16 @@ _EXPIRED_CODES = {
     "UnrecognizedClientException",
 }
 _DENIED_CODES = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
+# HEAD responses have no body, so botocore reports only the HTTP status as the code.
+# A bodiless 400 is S3's expired/invalid-token answer; a bodiless 403 is a denial.
+_BARE_EXPIRED_CODES = {"400", "Bad Request"}
+_BARE_DENIED_CODES = {"403", "Forbidden"}
+_S3_EXPIRED_CODES = {"InvalidToken", "InvalidAccessKeyId", "TokenRefreshRequired"}
+
+# Every AWS client emrscope creates: adaptive retries back off on throttling
+# (ThrottlingException on ListSteps, S3 SlowDown) instead of failing after the default 3.
+RETRY_CONFIG = Config(retries={"mode": "adaptive", "total_max_attempts": 10},
+                      max_pool_connections=16)
 
 
 AuthKind = Literal["expired", "denied", "no_credentials", "profile_missing"]
@@ -54,10 +65,15 @@ def make_session(profile: str | None, region: str | None) -> boto3.Session:
         ) from None
 
 
+def make_client(session, service: str):
+    """The one client factory: every collector and check gets the shared retry config."""
+    return session.client(service, config=RETRY_CONFIG)
+
+
 def verify(session: boto3.Session) -> CallerIdentity:
     profile = session.profile_name if session.profile_name != "default" else None
     with aws_errors(profile):
-        ident = session.client("sts").get_caller_identity()
+        ident = make_client(session, "sts").get_caller_identity()
     return CallerIdentity(account=ident["Account"], arn=ident["Arn"])
 
 
@@ -85,9 +101,9 @@ def aws_errors(profile: str | None):
         ) from None
     except ClientError as e:
         code = e.response.get("Error", {}).get("Code", "")
-        if code in _EXPIRED_CODES:
+        if code in _EXPIRED_CODES or code in _S3_EXPIRED_CODES or code in _BARE_EXPIRED_CODES:
             raise _expired(profile) from None
-        if code in _DENIED_CODES:
+        if code in _DENIED_CODES or code in _BARE_DENIED_CODES:
             raise AuthError(
                 f"Access denied for {e.operation_name}. "
                 "See `emrscope iam-policy` for required permissions.",

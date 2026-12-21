@@ -36,7 +36,7 @@ class Fake:
         return Run(ref=ref, name="producer", state="COMPLETED", log_uri=None,
                    started_at=T0, ended_at=T0 + timedelta(minutes=5))
 
-    def download_event_log(self, run, dest):
+    def download_event_log(self, run, dest, **kw):
         return None
 
     def download_driver_logs(self, run, dest):
@@ -303,3 +303,52 @@ def test_help_mentions_exit_codes():
     result = runner.invoke(cli.app, ["--help"])
     assert result.exit_code == 0
     assert "Exit codes" in result.stdout
+
+
+# ---- final-review fixes --------------------------------------------------------
+def test_expired_token_mid_download_exits_2_not_a_reduced_report(monkeypatch, home):
+    # A GET that fails with ExpiredToken (HTTP 400) must end the run with exit 2.
+    from emrscope.collect.serverless import ServerlessCollector
+    from tests.helpers.fakeaws import FakeClient, FakeS3
+
+    fix = Path(__file__).parent / "fixtures" / "aws"
+    emr = FakeClient({"get_job_run": json.loads((fix / "serverless_get_job_run.json").read_text()),
+                      "get_application": json.loads(
+                          (fix / "serverless_get_application.json").read_text())})
+    key = ("emr-serverless/logs/Producer/applications/APP/jobs/RUN/sparklogs/"
+           "eventlog_v2_RUN/events_1_RUN")
+    err = ClientError({"Error": {"Code": "ExpiredToken", "Message": "expired"},
+                       "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject")
+    s3 = FakeS3({key: b"{}"}, errors={key: err})
+
+    class Session:
+        profile_name = "dca"
+
+    monkeypatch.setattr(cli, "make_session", lambda profile, region: Session())
+    monkeypatch.setattr(cli, "collector_for", lambda platform, session: ServerlessCollector(
+        session, clients={"emr-serverless": emr, "s3": s3}))
+    result = runner.invoke(cli.app, ["analyze", "APP/RUN", "--profile", "dca"])
+    assert result.exit_code == 2, result.output
+    assert "aws sso login --profile dca" in result.stderr
+
+
+def test_runs_list_name_column_is_readable_at_80_columns(fakes, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")
+    fakes[Platform.PROVISIONED].runs = [RunSummary(
+        RunRef(Platform.PROVISIONED, "j-04103421TRFNA1HWDLRD", "s-09482031N6WYY3HZK3DA"),
+        "dataClassifierRwd-nightly", "COMPLETED", T0, T0 + timedelta(minutes=9))]
+    fakes[Platform.SERVERLESS].runs = [RunSummary(
+        RunRef(Platform.SERVERLESS, "00g1vdnu4chb0n15", "00gabfevkh3akg17"),
+        "native-multiday-parity", "SUCCESS", T0, T0 + timedelta(minutes=20))]
+    result = runner.invoke(cli.app, ["runs", "list"])
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert max(len(line) for line in lines) <= 80
+    assert "dataClassifierRwd-ni" in result.stdout and "native-multiday-pari" in result.stdout
+    assert "Duration" in result.stdout and "9m 0s" in result.stdout
+
+
+def test_analyze_json_includes_merged_config_changes(fakes):
+    result = runner.invoke(cli.app, ["analyze", "j-ABC/s-XYZ", "--json"])
+    assert result.exit_code == 0, result.output
+    assert "config_changes" in json.loads(result.stdout)

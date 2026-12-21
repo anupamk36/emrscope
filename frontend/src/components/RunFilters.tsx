@@ -1,7 +1,7 @@
-// The one filter row above the runs table: credentials, platform tabs and run filters.
 import type { PlatformFilter } from "../types";
 
 export const SINCE_OPTIONS = [
+  { value: "1h", label: "Last hour" },
   { value: "1d", label: "Last 24 hours" },
   { value: "7d", label: "Last 7 days" },
   { value: "30d", label: "Last 30 days" },
@@ -25,7 +25,6 @@ const REGIONS = [
 export const REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d+$/;
 
 export interface FilterValues {
-  profile: string;
   region: string;
   platform: PlatformFilter;
   since: string;
@@ -35,7 +34,6 @@ export interface FilterValues {
 
 interface Props {
   values: FilterValues;
-  profiles: string[];
   defaultRegion: string | null;
   states: string[];
   loading: boolean;
@@ -44,7 +42,7 @@ interface Props {
 }
 
 export default function RunFilters({
-  values, profiles, defaultRegion, states, loading, onChange, onRefresh,
+  values, defaultRegion, states, loading, onChange, onRefresh,
 }: Props) {
   const regions = defaultRegion && !REGIONS.includes(defaultRegion)
     ? [defaultRegion, ...REGIONS] : REGIONS;
@@ -52,13 +50,10 @@ export default function RunFilters({
   return (
     <div className="filters">
       <div className="filter-row">
-        <div className="field">
-          <label htmlFor="filter-profile">Profile</label>
-          <select id="filter-profile" value={values.profile}
-            onChange={(e) => onChange({ profile: e.target.value })}>
-            <option value="">Default credentials (environment)</option>
-            {profiles.map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
+        <div className="field run-search">
+          <label htmlFor="filter-name">Search executions</label>
+          <input id="filter-name" type="search" placeholder="Job, cluster, application or ID"
+            aria-describedby="search-hint" value={values.name} onChange={e => onChange({ name: e.target.value })} />
         </div>
         <div className="field">
           <label htmlFor="filter-region">Region</label>
@@ -77,11 +72,6 @@ export default function RunFilters({
           </select>
         </div>
         <div className="field">
-          <label htmlFor="filter-name">Name</label>
-          <input id="filter-name" type="search" placeholder="regular expression" value={values.name}
-            onChange={(e) => onChange({ name: e.target.value })} />
-        </div>
-        <div className="field">
           <label htmlFor="filter-state">State</label>
           <select id="filter-state" value={values.state}
             onChange={(e) => onChange({ state: e.target.value })}>
@@ -89,9 +79,10 @@ export default function RunFilters({
             {states.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
         </div>
-        <button type="button" onClick={onRefresh} disabled={loading}>Refresh</button>
+        <button type="button" onClick={onRefresh} disabled={loading || !regionValid}>Refresh</button>
       </div>
       {!regionValid && <p className="field-hint">Enter a full region name, for example eu-central-1.</p>}
+      <div className="filter-bottom">
       <div className="tabs" role="tablist" aria-label="Platform">
         {PLATFORMS.map((p) => (
           <button key={p.value} type="button" role="tab" aria-selected={values.platform === p.value}
@@ -100,6 +91,8 @@ export default function RunFilters({
             {p.label}
           </button>
         ))}
+      </div>
+      <span id="search-hint" className="muted">Search loaded runs, or use /pattern/ for a name regex.</span>
       </div>
     </div>
   );

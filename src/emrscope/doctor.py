@@ -13,7 +13,8 @@ EVENT_LOG_FIX = (
 )
 LOG_URI_FIX = "Set LogUri on the cluster (--log-uri s3://<your-log-bucket>/emr-logs/)"
 PERSISTENT_UI_FIX = (
-    "The persistent application UI expires 30 days after the cluster ends; "
+    "emrscope reads HDFS-only event logs through the EMR persistent application UI, which "
+    "AWS serves only for about 30 days after the cluster ends; "
     "write event logs to S3 instead (" + EVENT_LOG_FIX + ")"
 )
 S3_MONITORING_FIX = (
@@ -50,7 +51,9 @@ def _provisioned(run: Run, now: datetime) -> list[Check]:
                LOG_URI_FIX),
         _check("event logs on S3", on_s3, f"spark.eventLog.dir is {ev_dir or 'on S3'}",
                f"spark.eventLog.dir is {ev_dir or 'unset'}; event logs stay on cluster HDFS "
-               "and are lost when the cluster terminates", EVENT_LOG_FIX),
+               "and are lost when the cluster terminates (emrscope falls back to the "
+               "persistent application UI for about 30 days after termination; S3 event "
+               "logs are still recommended)", EVENT_LOG_FIX),
         _check("persistent UI window", ended is None or now - ended < PERSISTENT_UI_MAX_AGE,
                when, f"{when}, more than 30 days ago", PERSISTENT_UI_FIX),
     ]

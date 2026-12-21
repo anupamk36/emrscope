@@ -48,6 +48,7 @@ export interface Run {
 
 /** emrscope.rules.base.Finding */
 export interface Finding {
+  confidence?: "confirmed" | "likely" | "possible" | "unknown";
   rule_id: string;
   category: string;
   severity: Severity;
@@ -79,6 +80,8 @@ export interface LoadResult {
   unknown_events: number;
   malformed_lines: number;
   bad_events: number;
+  /** Rows dropped at insert time (absent in results saved before this field existed). */
+  bad_rows?: number;
 }
 
 /** emrscope.analyze.AnalysisResult as saved by results.save_result. */
@@ -96,10 +99,200 @@ export interface AnalysisResult {
   effective_conf: Record<string, string>;
   /** Severity-merged recommended settings (report.merged_config_changes). */
   config_changes: Record<string, string>;
+  /** Summary tables (emrscope.summaries); `{}` in reduced mode, absent in older results. */
+  summaries?: Summaries | Record<string, never>;
+}
+
+/** summaries.health: run-wide tiles, computed with the R003/R004/R005 formulas. */
+export interface HealthSummary {
+  duration_ms: number | null;
+  jobs: number;
+  stages: number;
+  tasks: number;
+  failed_tasks: number;
+  executors_peak: number;
+  cpu_efficiency: number | null;
+  slot_utilisation: number | null;
+  gc_ratio: number | null;
+  memory_spill_bytes?: number | null;
+  disk_spill_bytes?: number | null;
+  shuffle_read_bytes: number;
+  input_bytes: number;
+}
+
+export interface JobSummary {
+  job_id: number;
+  submit_ms: number | null;
+  end_ms: number | null;
+  duration_ms: number | null;
+  succeeded: boolean | null;
+  /** The job's lowest stage ids, at most the server's per-job cap. */
+  stage_ids: number[];
+  /** Every stage the job lists, skipped ancestors included. */
+  stage_count: number;
+  /** stage_ids was cut to the cap. */
+  stage_ids_truncated: boolean;
+  tasks: number;
+  failed_tasks: number;
+}
+
+/** One stage, latest attempt only. */
+/** An application frame of a stage's Spark call stack, innermost first. method and class
+ * are null for a call site taken from the stage name (older caches, PySpark). */
+export interface AppFrame {
+  file: string;
+  line: number;
+  method: string | null;
+  class: string | null;
+}
+
+/** Storage paths of a stage's SQL execution: the stage may touch only some of them. */
+export interface StageIoPaths {
+  reads: string[];
+  writes: string[];
+  /** Paths Spark shortened in the plan ("..."): only the start of a real path. */
+  read_prefixes?: string[];
+  write_prefixes?: string[];
+  scope: "sql_execution";
+  truncated: boolean;
+  /** Set when the event cache predates stage SQL links: re-analyse with Refresh. */
+  hint?: string;
+}
+
+export interface StageSummary {
+  stage_id: number;
+  attempt: number | null;
+  name: string | null;
+  /** Up to 8 application frames; absent from results saved before call stacks were kept. */
+  app_frames?: AppFrame[];
+  /** The job that ran the stage (the lowest job listing it); null when unknown. */
+  job_id: number | null;
+  submit_ms: number | null;
+  complete_ms: number | null;
+  duration_ms: number | null;
+  tasks: number;
+  failed_tasks: number;
+  input_bytes: number;
+  output_bytes: number;
+  shuffle_read_bytes: number;
+  shuffle_write_bytes: number;
+  memory_spill_bytes?: number | null;
+  disk_spill_bytes?: number | null;
+  /** Task results sent to the driver. */
+  result_bytes: number;
+  gc_ratio: number | null;
+  cpu_efficiency: number | null;
+  median_task_ms: number | null;
+  max_task_ms: number | null;
+  /** max / median task time; null when the median is 0. */
+  skew_ratio: number | null;
+}
+
+export interface ExecutorSummary {
+  executor_id: string;
+  host: string | null;
+  cores: number | null;
+  added_ms: number | null;
+  removed_ms: number | null;
+  removed_reason: string | null;
+  tasks: number;
+  failed_tasks: number;
+  task_ms: number;
+  gc_ms: number;
+  cpu_efficiency: number | null;
+  shuffle_read_bytes: number;
+  shuffle_write_bytes: number;
+  jvm_heap_peak: number | null;
+  executor_memory_mb: number | null;
+}
+
+export interface IdleGap {
+  start_ms: number;
+  end_ms: number;
+}
+
+/** App span and the intervals after the first executor joined with no task running. */
+export interface TimelineSummary {
+  start_ms: number | null;
+  end_ms: number | null;
+  window_start_ms: number | null;
+  idle_gaps: IdleGap[];
+  idle_gaps_truncated: boolean;
+}
+
+export interface Summaries {
+  health: HealthSummary;
+  jobs: JobSummary[];
+  jobs_truncated: boolean;
+  stages: StageSummary[];
+  stages_truncated: boolean;
+  executors: ExecutorSummary[];
+  executors_truncated: boolean;
+  timeline: TimelineSummary;
+}
+
+/** Summaries, or null for reduced mode and results saved before summaries existed. */
+export function summariesOf(result: AnalysisResult): Summaries | null {
+  const s = result.summaries;
+  return s && "health" in s && s.health ? (s as Summaries) : null;
+}
+
+/** GET /api/results/{run_key}/stages/{stage_id}: live task detail for one stage. */
+export interface HistogramBin {
+  lo: number;
+  hi: number;
+  count: number;
+}
+
+export interface ScatterPoint {
+  run_ms: number;
+  input_or_shuffle_bytes: number;
+}
+
+export interface SlowTask {
+  task_id: number;
+  index: number | null;
+  attempt: number | null;
+  executor_id: string | null;
+  host: string | null;
+  run_ms: number | null;
+  gc_ms: number | null;
+  input_bytes: number | null;
+  shuffle_read_bytes: number | null;
+  shuffle_write_bytes: number | null;
+  memory_spill_bytes: number | null;
+  disk_spill_bytes: number | null;
+  failed: boolean;
+  end_reason: string | null;
+}
+
+export interface StageAttempt {
+  attempt: number | null;
+  duration_ms: number | null;
+  tasks: number;
+  failed_tasks: number;
+  status: "failed" | "incomplete" | "succeeded";
+  failure_reason: string | null;
+}
+
+export interface StageDetail {
+  stage: { stage_id: number; attempt: number | null; name: string | null; tasks: number };
+  attempts: StageAttempt[];
+  /** Sum of recorded non-latest attempt durations; null if any duration is unknown. */
+  retry_overhead_ms: number | null;
+  histogram: { bins: HistogramBin[] };
+  scatter: { points: ScatterPoint[]; sampled: boolean };
+  slowest: SlowTask[];
+  app_frames?: AppFrame[];
+  io_paths?: StageIoPaths;
+  /** Set when the event cache predates call stacks and S3 paths: re-analyse with Refresh. */
+  source_hint?: string;
 }
 
 /** GET /api/runs item: emrscope.model.RunSummary plus the saved-result state. */
 export interface RunSummary {
+  application_name?: string;
+  cluster_name?: string;
   ref: string;
   run_key: string;
   platform: Platform;
@@ -178,6 +371,9 @@ export interface ResultDetail {
 }
 
 export interface RunsParams {
+  window?: boolean;
+  older?: string;
+  refresh?: boolean;
   profile?: string;
   region?: string;
   platform?: PlatformFilter;

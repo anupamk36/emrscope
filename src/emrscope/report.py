@@ -23,8 +23,15 @@ _SEV_STYLE = {Severity.CRITICAL: "bold red", Severity.WARNING: "yellow", Severit
 _EVIDENCE_ITEMS = 3
 
 
+_DA = "spark.dynamicAllocation.enabled"
+_MAX_EXECUTORS = "spark.dynamicAllocation.maxExecutors"
+_INSTANCES = "spark.executor.instances"
+_PARALLELISM = "spark.default.parallelism"
+
+
 def merged_config_changes(findings: list[Finding]) -> dict[str, str]:
-    """Merge config_changes so the most severe finding wins a key conflict.
+    """Merge config_changes so the most severe finding wins a key conflict, then
+    reconcile the block so it is consistent as a whole.
 
     Findings are applied from least to most severe; equal severities are applied in the
     given (run_rules) order, so the later one wins among equals.
@@ -33,6 +40,25 @@ def merged_config_changes(findings: list[Finding]) -> dict[str, str]:
     out: dict[str, str] = {}
     for i in order:
         out.update(findings[i].config_changes)
+    return _reconcile(out, [findings[i] for i in reversed(order)])
+
+
+def _reconcile(out: dict[str, str], by_severity: list[Finding]) -> dict[str, str]:
+    """With dynamic allocation on, a fixed spark.executor.instances contradicts it, so it
+    is dropped. spark.default.parallelism is recomputed (3x total cores, at least 16)
+    from the recommended executor count, not the current one."""
+    if out.get(_DA, "").strip().lower() == "true":
+        out.pop(_INSTANCES, None)
+    executors = out.get(_MAX_EXECUTORS) or out.get(_INSTANCES)
+    if _PARALLELISM in out and executors:
+        cores = out.get("spark.executor.cores") or next(
+            (f.evidence["executor_cores"] for f in by_severity
+             if f.evidence.get("executor_cores")), None)
+        try:
+            n, c = int(executors), int(cores)
+        except (TypeError, ValueError):
+            return out
+        out[_PARALLELISM] = str(max(16, 3 * n * c))
     return out
 
 
@@ -70,10 +96,10 @@ def _notes(result: AnalysisResult, console: Console) -> None:
 
 
 def _root_cause(result: AnalysisResult, console: Console) -> None:
-    failures = [f for f in result.findings if f.category == "failure"]
-    if not failures:
+    failures = [f for f in result.findings if f.rule_id == "F001"]
+    if not failures or result.run.state != "FAILED":
         return
-    console.rule("Failure root cause")
+    console.rule("Failure evidence")
     for f in failures:
         console.print(Text(f"[{f.rule_id}] {f.title}", style=_SEV_STYLE[f.severity]))
         console.print(Text(f.detail))
@@ -90,11 +116,11 @@ def _findings(result: AnalysisResult, console: Console) -> None:
         console.print("No findings.")
         return
     t = Table(show_lines=False)
-    for col in ("Severity", "Rule", "Title", "Stage", "Key evidence"):
+    for col in ("Severity", "Rule", "Confidence", "Title", "Stage", "Key evidence"):
         t.add_column(col)
     for f in result.findings:
         t.add_row(Text(f.severity.value, style=_SEV_STYLE[f.severity]), Text(f.rule_id),
-                  Text(f.title), Text("-" if f.stage_id is None else str(f.stage_id)),
+                  Text(f.confidence), Text(f.title), Text("-" if f.stage_id is None else str(f.stage_id)),
                   Text(_evidence(f)))
     console.print(t)
 
@@ -127,4 +153,7 @@ def _default(o):
 
 
 def to_json(result: AnalysisResult) -> str:
-    return json.dumps(dataclasses.asdict(result), indent=2, default=_default)
+    """The result as JSON, plus the merged config_changes (the same block as result.json)."""
+    data = {**dataclasses.asdict(result),
+            "config_changes": merged_config_changes(result.findings)}
+    return json.dumps(data, indent=2, default=_default)

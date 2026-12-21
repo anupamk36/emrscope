@@ -1,0 +1,117 @@
+.exp-panel {
+  --exp-wash: color-mix(in srgb, var(--accent) 5%, var(--surface-1));
+  --exp-edge: color-mix(in srgb, var(--accent) 18%, var(--surface-1));
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 130px;
+}
+.exp-panel [id] { scroll-margin-top: 130px; }
+.exp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.exp-panel > .card-title-row > div { margin-right: auto; }
+.exp-panel > .card-title-row h2 { font-size: 19px; letter-spacing: -.025em; }
+.exp-panel p { margin: 8px 0; }
+.exp-panel :is(button, select, input, .field, .filter-row > *) { min-width: 0; max-width: 100%; }
+.exp-panel :is(button, legend) { white-space: normal; }
+.exp-panel input[type="checkbox"] { margin: 0 6px 0 0; }
+.exp-panel pre { overflow: auto; border-radius: 8px; }
+.exp-panel fieldset {
+  margin: 16px 0; min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+}
+.exp-panel legend { padding: 0 6px; font-weight: 650; }
+.exp-panel details, .exp-index {
+  margin: 12px 0; padding: 0 14px; border: 1px solid var(--border); border-radius: 9px;
+}
+.exp-panel details[open], .exp-index[open] { padding-bottom: 12px; }
+.exp-index { background: var(--surface-1); box-shadow: var(--shadow); }
+.exp-index .filter-row { align-items: center; margin-bottom: 12px; }
+.exp-index .field { max-width: 100%; }
+#experiment-history { scroll-margin-top: 145px; }
+.exp-panel summary, .exp-index summary { color: var(--accent); padding: 11px 0; font-weight: 600; cursor: pointer; }
+.exp-panel summary:hover, .exp-index summary:hover { text-decoration: underline; }
+.exp-panel .exp-source fieldset, .exp-source .card { border: none; box-shadow: none; margin: 0; padding: 0; }
+.exp-panel .exp-consent, .exp-receipt, .exp-draft {
+  background: var(--exp-wash); padding: 12px 14px; margin: 14px 0; border-radius: 8px;
+}
+.exp-replay { margin-top: 18px; border-top: 1px solid var(--grid); padding-top: 12px; }
+.exp-replay section { margin: 16px 0; }
+.exp-steps {
+  display: grid; grid-template-columns: 1fr 1.4fr repeat(4, 1fr); list-style: none;
+  margin: 16px 0 20px; padding: 4px; background: var(--page); border: 1px solid var(--grid); border-radius: 10px;
+}
+.exp-steps button {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  width: 100%; height: 100%; padding: 8px 4px; color: var(--accent); background: transparent;
+  border: 1px solid transparent; font-size: 12px; font-weight: 600;
+}
+.exp-steps button:disabled { color: var(--text-secondary); opacity: .8; }
+.exp-steps span {
+  display: grid; place-items: center; flex: none; width: 21px; height: 21px;
+  border-radius: 50%; border: 1px solid var(--axis); font-size: 11px;
+}
+.exp-steps [aria-current] { border-color: var(--exp-edge); background: var(--surface-1); }
+.exp-steps [aria-current] span { color: var(--surface-1); background: var(--accent); border-color: transparent; }
+
+.exp-outcome {
+  padding: 16px; margin: 0 0 18px; background: var(--exp-wash); border: 1px solid var(--exp-edge); border-radius: 12px;
+}
+.exp-outcome h3 { margin: 0; font-size: 15px; }
+.exp-pr { font-weight: 650; text-underline-offset: 3px; }
+.exp-pr::after { content: " ↗" / ""; }
+.exp-outcome dl, .exp-costs {
+  display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); margin: 12px 0 0;
+}
+.exp-outcome dl > div {
+  padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-1);
+}
+.exp-outcome dt { color: var(--text-secondary); }
+.exp-outcome dd, .exp-caption, .exp-outcome p {
+  font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; margin: 0;
+}
+.exp-outcome dd strong {
+  display: block; font-size: 19px; line-height: 1.25; margin: 5px 0; letter-spacing: -.025em; color: var(--text-primary);
+}
+.exp-panel .exp-better { color: var(--good); }
+.exp-panel .exp-worse, .exp-panel .exp-delete { color: var(--critical); }
+.exp-outcome p { margin: 10px 0 0; }
+.exp-panel .exp-metrics :is(td, th) { vertical-align: middle; padding: 7px 10px; }
+.exp-metrics thead { background: var(--page); }
+.exp-metrics tbody th { color: var(--text-primary); }
+.exp-metrics tbody tr:last-child > * { border-bottom: 0; }
+.exp-metrics tbody tr:hover { background: var(--hover); }
+.exp-metrics .cell-bar-track { width: clamp(48px, 8cqw, 112px); }
+.exp-metrics td:first-of-type .cell-bar-fill { background: var(--text-secondary); }
+.exp-metrics .cell-bar-text { font-variant-numeric: tabular-nums; }
+.exp-toggle { margin: 10px 0 0; color: var(--accent); font-size: 12px; }
+.exp-review, .exp-checks { display: grid; gap: 12px; }
+.exp-review .exp-costs { margin: 0; }
+.exp-draft { border: 1px solid var(--exp-edge); }
+.exp-record > summary {
+  display: grid; grid-template-columns: auto minmax(0, 2fr) 1fr 1.2fr auto;
+  align-items: center; gap: 10px; color: var(--text-primary); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.exp-record > summary::-webkit-details-marker { display: none; }
+.exp-record > summary::before {
+  content: ""; width: 6px; height: 6px; border: solid var(--accent); border-width: 0 2px 2px 0; transform: rotate(-45deg);
+}
+.exp-record[open] > summary::before { transform: rotate(45deg); }
+.exp-record-label small { display: block; color: var(--text-secondary); font-weight: 400; }
+.exp-state { color: var(--accent); background: var(--exp-wash); border-radius: 99px; padding: 4px 9px; font-size: 12px; }
+.exp-record .exp-delete { margin-left: auto; }
+
+@container (max-width: 740px) {
+  .exp-steps { grid-template-columns: repeat(3, 1fr); }
+  .exp-steps button { justify-content: flex-start; }
+  .exp-metrics .cell-bar { display: grid; justify-items: end; gap: 4px; }
+  .exp-metrics .cell-bar-track { width: clamp(48px, 14cqw, 82px); }
+  .exp-record > summary { grid-template-columns: auto 1fr 1fr; }
+  .exp-record-label { grid-column: 2; }
+  .exp-state { grid-row: 1; grid-column: 3; justify-self: end; }
+  .exp-record > summary > span:nth-child(2) { grid-column: 2; }
+}
+@container (max-width: 500px) {
+  .exp-steps { grid-template-columns: repeat(2, 1fr); }
+  .exp-panel .exp-metrics :is(td, th) { padding: 6px 4px; }
+  .exp-outcome { padding: 10px; }
+  .exp-panel .filter-row > .field { width: 100%; }
+  .exp-panel fieldset, .exp-panel details { padding-inline: 9px; }
+}

@@ -5,23 +5,14 @@ from pathlib import Path
 
 from emrscope.analyze import DB_NAME
 from emrscope.parse.loader import open_db
+from emrscope.rules.metrics import LATEST_STAGE_ATTEMPTS
 
 MAX_POINTS = 500
 _TOP_STAGES = 5
 _QUANTILES = (("p0", 0.0), ("p25", 0.25), ("p50", 0.5), ("p75", 0.75), ("p95", 0.95),
               ("p100", 1.0))
 
-# The latest attempt of each stage.
-_LATEST_STAGES = """
-select stage_id, attempt_id, name, submit_ms, complete_ms, num_tasks from (
-  select *, row_number() over (
-    partition by stage_id
-    order by attempt_id desc, complete_ms desc nulls last, submit_ms desc nulls last) as rn
-  from stages)
-where rn = 1
-"""
-
-_STAGES = f"{_LATEST_STAGES} order by stage_id, attempt_id"
+_STAGES = f"{LATEST_STAGE_ATTEMPTS} order by stage_id, attempt_id"
 
 _EXECUTOR_TIMELINE = """
 with ev as (
@@ -36,7 +27,7 @@ from g order by t
 """
 
 _LONGEST_STAGES = f"""
-select stage_id, attempt_id from ({_LATEST_STAGES})
+select stage_id, attempt_id from ({LATEST_STAGE_ATTEMPTS})
 where submit_ms is not null and complete_ms is not null
 order by complete_ms - submit_ms desc, stage_id
 limit {_TOP_STAGES}
@@ -66,15 +57,21 @@ s as (select t, sum(d) over (order by t rows between unbounded preceding and cur
 
 _CONCURRENCY_ALL = f"{_RUNNING} select t, running from s order by t"
 
-# More than MAX_POINTS instants: split the span into MAX_POINTS equal time buckets and keep,
-# per bucket, the earliest instant at the bucket's peak, so spikes survive downsampling.
+# More than MAX_POINTS instants: split the span into MAX_POINTS / 2 equal time buckets and
+# keep, per bucket, the earliest instant at the bucket's peak, so spikes survive
+# downsampling, and the bucket's last instant, so the step line holds the true value (often
+# 0 after a stage ends) until the next bucket instead of the peak.
 _CONCURRENCY_BUCKETED = f"""{_RUNNING},
 b as (select t, running,
-             ((t - min(t) over ()) * {MAX_POINTS}) // (max(t) over () - min(t) over () + 1)
+             ((t - min(t) over ()) * {MAX_POINTS // 2}) // (max(t) over () - min(t) over () + 1)
                as bucket
       from s),
-p as (select bucket, t, running, max(running) over (partition by bucket) as peak from b)
-select min(t), running from p where running = peak group by bucket, running order by 1
+p as (select bucket, t, running, max(running) over (partition by bucket) as peak,
+             max(t) over (partition by bucket) as last_t from b),
+k as (select min(t) t from p where running = peak group by bucket
+      union
+      select t from p where t = last_t)
+select k.t, s.running from k join s using (t) order by 1
 """
 
 

@@ -95,3 +95,48 @@ def test_missing_profile_kind(tmp_path, monkeypatch):
 def test_auth_error_default_kind():
     e = AuthError("legacy message")
     assert str(e) == "legacy message" and e.kind == "expired"
+
+
+@pytest.mark.parametrize("code,kind", [("400", "expired"), ("Bad Request", "expired"),
+                                       ("InvalidToken", "expired"), ("403", "denied"),
+                                       ("Forbidden", "denied")])
+def test_bodiless_head_codes_are_auth_errors(code, kind):
+    # HEAD has no error body: an expired token arrives as a bare "400", a denial as "403".
+    with pytest.raises(AuthError) as e:
+        with aws_errors("dca"):
+            raise ClientError({"Error": {"Code": code}}, "HeadObject")
+    assert e.value.kind == kind
+
+
+def test_make_client_uses_adaptive_retries():
+    from emrscope.auth import RETRY_CONFIG, make_client
+
+    seen = {}
+
+    class S:
+        def client(self, name, config=None):
+            seen[name] = config
+            return object()
+
+    make_client(S(), "s3")
+    assert seen["s3"] is RETRY_CONFIG
+    assert RETRY_CONFIG.retries == {"mode": "adaptive", "total_max_attempts": 10}
+
+
+def test_every_collector_client_gets_the_retry_config():
+    from emrscope.auth import RETRY_CONFIG
+    from emrscope.collect.provisioned import ProvisionedCollector
+    from emrscope.collect.serverless import ServerlessCollector
+
+    seen = {}
+
+    class S:
+        profile_name = None
+
+        def client(self, name, config=None):
+            seen[name] = config
+            return object()
+
+    ProvisionedCollector(S())
+    ServerlessCollector(S())
+    assert seen == dict.fromkeys(["emr", "s3", "cloudwatch", "emr-serverless"], RETRY_CONFIG)

@@ -33,15 +33,14 @@ def executor_startup_delay(ctx):
         "the job could not run any tasks until then.",
         "Check YARN queue capacity and cluster scaling (managed-scaling minimums, instance "
         "availability); on EMR Serverless, pre-initialise capacity for the job.",
-        evidence={"startup_delay_ms": int(delay)})]
+        evidence={"startup_delay_ms": int(delay)}, confidence="confirmed")]
 
 
 @rule("K002", "contention")
 def executors_below_requested(ctx):
     if ctx.conf_bool("spark.dynamicAllocation.enabled", False):
-        key = "spark.dynamicAllocation.maxExecutors"
-    else:
-        key = "spark.executor.instances"
+        return []  # maxExecutors is a ceiling, not a request.
+    key = "spark.executor.instances"
     requested = ctx.conf_int(key, 0)
     if requested <= 0:
         return []
@@ -64,12 +63,11 @@ def executors_below_requested(ctx):
         return []
     sid, n = int(row[0]), int(row[1])
     return [Finding(
-        "K002", "contention", Severity.WARNING, "Fewer executors than requested",
-        f"The job requested {requested} executor(s) ({key}) but at most {peak} ran at once "
+        "K002", "contention", Severity.WARNING, "Executor peak below static configuration",
+        f"The static configuration specifies {requested} executor(s) ({key}) but at most {peak} ran at once "
         f"({slots} slots), while stage {sid} had {n} tasks to run.",
-        "The cluster could not supply the requested executors; this is capacity contention "
-        "(YARN queue limits, cluster size or managed-scaling maximum), not job "
-        f"inefficiency. Raise those limits, or lower {key} to what the cluster can provide.",
+        "Check application requests, pending tasks and executor losses before resizing. "
+        "The executor peak alone does not establish capacity contention.",
         evidence={"requested": requested, "max_concurrent_executors": peak,
                   "slots": slots, "stage_tasks": n},
         stage_id=sid)]
@@ -82,10 +80,9 @@ def yarn_pending_containers(ctx):
     if len(values) < 2:
         return []
     return [Finding(
-        "K003", "contention", Severity.WARNING, "YARN containers pending",
-        f"YARN reported pending containers in {len(values)} datapoint(s) (peak "
-        f"{max(values):g}); the job waited on YARN capacity, which is cluster contention, "
-        "not job inefficiency.",
-        "Give the queue more capacity, scale the cluster out (raise the managed-scaling "
-        "maximum), or schedule the job away from peak load.",
+        "K003", "contention", Severity.INFO, "Pending YARN containers on the cluster",
+        f"Cluster-wide YARN metrics show pending containers in {len(values)} datapoint(s) "
+        f"(peak {max(values):g}). Other applications may account for all of them.",
+        "Check this application's pending requests and queue wait times before attributing "
+        "a delay to contention or changing capacity.",
         evidence={"pending_datapoints": len(values), "peak_pending": float(max(values))})]

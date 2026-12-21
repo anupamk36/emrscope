@@ -9,10 +9,10 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 import emrscope.collect.provisioned as prov
-from emrscope.collect.base import collector_for
+from emrscope.collect.base import RunWindow, collector_for
 from emrscope.collect.provisioned import ProvisionedCollector
 from emrscope.model import Platform, RunRef
-from tests.helpers.fakeaws import FakeClient
+from tests.helpers.fakeaws import FakeClient, FakeS3, ListingEmr
 
 FIX = Path(__file__).parent / "fixtures" / "aws"
 REF = RunRef(Platform.PROVISIONED, "j-TEST", "s-TEST")
@@ -44,6 +44,27 @@ def _s3_with_stderr(body: bytes | None, extra_keys=()):
     return s3
 
 
+@mock_aws
+def test_find_step_archive_and_exact_spark_copy(monkeypatch):
+    # Without an S3 copy the run would fall back to the persistent UI; this test is about S3.
+    monkeypatch.setattr(prov, "PERSISTENT_UI_ENABLED", False)
+    cluster = _load("emr_describe_cluster.json")
+    cluster["Cluster"].pop("LogUri")
+    cluster["Cluster"]["ClusterArn"] = "arn:aws:elasticmapreduce:eu-central-1:923082245323:cluster/j-TEST"
+    bucket = "dsqa-euc1-intdev-astack-dca-data-s3"
+    s3 = boto3.client("s3", region_name="us-east-1")
+    s3.create_bucket(Bucket=bucket)
+    s3.put_object(Bucket=bucket, Key="emr/logs/DataClassifierRwd/j-TEST/steps/s-TEST/stderr.gz",
+                  Body=gzip.compress(b"Submitted application_1_0001"))
+    s3.put_object(Bucket=bucket, Key="emr/sparklogs/application_1_00012", Body=b"x")
+    collector = _collector(s3, cluster=cluster)
+    run = collector.describe(REF)
+    assert run.log_uri == f"s3://{bucket}/emr/logs/DataClassifierRwd/"
+    assert run.event_log is None
+    s3.put_object(Bucket=bucket, Key="emr/sparklogs/application_1_0001", Body=b"x")
+    assert collector.describe(REF).event_log.uris == [f"s3://{bucket}/emr/sparklogs/application_1_0001"]
+
+
 def test_describe_merges_conf_and_tags():
     with mock_aws():
         run = _collector(_s3_with_stderr(None)).describe(REF)
@@ -56,7 +77,8 @@ def test_describe_merges_conf_and_tags():
     assert run.log_uri == "s3://bkt/emr/logs/DataClassifierRwd/"
     assert run.driver_log_uris == [
         "s3://bkt/emr/logs/DataClassifierRwd/j-TEST/steps/s-TEST/stderr.gz",
-        "s3://bkt/emr/logs/DataClassifierRwd/j-TEST/steps/s-TEST/stdout.gz"]
+        "s3://bkt/emr/logs/DataClassifierRwd/j-TEST/steps/s-TEST/stdout.gz",
+        "s3://bkt/emr/logs/DataClassifierRwd/j-TEST/steps/s-TEST/controller.gz"]
     d = run.details
     assert d["instance_collection"] == "INSTANCE_GROUP"
     assert d["instance_groups"][1]["instance_type"] == "r8g.xlarge"
@@ -105,8 +127,16 @@ def test_persistent_ui_source_when_enabled(monkeypatch, tmp_path):
     assert run.event_log.kind == "persistent_ui"
     assert run.event_log.uris == ["arn:aws:elasticmapreduce:eu-west-1:111122223333:cluster/j-TEST"]
     assert run.event_log.app_id == "application_1_0001"
-    with pytest.raises(NotImplementedError, match="pending spike"):
-        c.download_event_log(run, tmp_path)
+    seen = {}
+
+    def fake_fetch(emr, http, arn, app, dest, **kw):
+        seen.update(arn=arn, app=app, dest=dest)
+        return dest / app
+
+    monkeypatch.setattr(prov, "fetch_event_log_via_persistent_ui", fake_fetch)
+    c._http_factory = lambda: type("H", (), {"close": lambda self: None})()
+    assert c.download_event_log(run, tmp_path) == tmp_path / "application_1_0001"
+    assert seen == {"arn": run.event_log.uris[0], "app": "application_1_0001", "dest": tmp_path}
 
 
 def test_persistent_ui_skipped_when_cluster_old(monkeypatch):
@@ -182,25 +212,27 @@ def test_metrics_access_denied_returns_empty(caplog):
 
 
 def test_list_runs_one_summary_per_step():
-    emr = FakeClient({
-        "list_clusters": [{"Clusters": [
-            {"Id": "j-TEST", "Name": "DataClassifierRwd"},
-            {"Id": "j-OTHER", "Name": "Unrelated"}]}],
-        "list_steps": _load("emr_list_steps.json") | {},
-    })
-    emr.responses["list_steps"] = [_load("emr_list_steps.json")]
+    other = _load("emr_list_steps.json")
+    other["Steps"][0].update(Id="s-OTHER", Name="nightly-load")
+    emr = ListingEmr(
+        created=[{"Id": "j-TEST", "Name": "DataClassifierRwd"},
+                 {"Id": "j-OTHER", "Name": "Unrelated"}],
+        steps={"j-TEST": [_load("emr_list_steps.json")], "j-OTHER": [other]})
     c = ProvisionedCollector(None, clients={"emr": emr, "s3": None, "cloudwatch": None})
     runs = c.list_runs(datetime(2026, 12, 1, tzinfo=timezone.utc), "Classifier")
     assert [str(r.ref) for r in runs] == ["j-TEST/s-TEST"]
     assert runs[0].state == "FAILED" and runs[0].name == "DataClassifierRwd"
-    assert emr.calls[0][1]["CreatedAfter"] == datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert emr.calls[0] == ("list_clusters",
+                            {"CreatedAfter": datetime(2026, 12, 1, tzinfo=timezone.utc)})
 
 
 def test_collector_for_provisioned():
     class S:
         profile_name = None
 
-        def client(self, name):
+        def client(self, name, config=None):
+            if name == "emr":
+                assert config.retries["mode"] == "adaptive"
             return FakeClient({})
     assert isinstance(collector_for(Platform.PROVISIONED, S()), ProvisionedCollector)
 
@@ -261,3 +293,175 @@ def test_eventlog_dir_scheme_normalised():
     with mock_aws():
         run = _collector(_s3_with_stderr(b"application_1_0001"), cluster=cluster).describe(REF)
     assert run.event_log.uris == ["s3://bkt/sparklogs/application_1_0001"]
+
+
+# ---- final-review fixes --------------------------------------------------------
+def _step(sid, name, created, started=None, state="COMPLETED"):
+    tl = {"CreationDateTime": created.isoformat()}
+    if started:
+        tl["StartDateTime"] = started.isoformat()
+    return {"Id": sid, "Name": name, "Status": {"State": state, "Timeline": tl}}
+
+
+def _t(day, hour=0):
+    return datetime(2026, 12, day, hour, tzinfo=timezone.utc)
+
+
+def test_list_runs_includes_steps_on_a_long_running_shared_cluster():
+    # Created in November, still WAITING: only its steps started since `since` are listed.
+    steps = [_step("s-NEW", "dataClassifierRwd", _t(15, 7), _t(15, 7)),
+             _step("s-OLD", "dataClassifierRwd", _t(10, 7), _t(10, 7))]
+    emr = ListingEmr(created=[], active=[{"Id": "j-SHARED", "Name": "shared-etl"}],
+                     steps={"j-SHARED": [{"Steps": steps}]})
+    c = ProvisionedCollector(None, clients={"emr": emr, "s3": None, "cloudwatch": None})
+    runs = c.list_runs(_t(14), "Classifier")  # matches the step name, not the cluster name
+    assert [str(r.ref) for r in runs] == ["j-SHARED/s-NEW"]
+    assert runs[0].name == "dataClassifierRwd" and runs[0].started_at == _t(15, 7)
+    assert ("list_clusters", {"ClusterStates": ["RUNNING", "WAITING"]}) in emr.calls
+
+
+def test_list_runs_dedupes_clusters_and_matches_cluster_name():
+    cluster = {"Id": "j-A", "Name": "Classifier-cluster"}
+    emr = ListingEmr(created=[cluster], active=[cluster],
+                     steps={"j-A": [{"Steps": [_step("s-1", "step", _t(15), _t(15))]}]})
+    c = ProvisionedCollector(None, clients={"emr": emr, "s3": None, "cloudwatch": None})
+    assert [str(r.ref) for r in c.list_runs(_t(14), "Classifier")] == ["j-A/s-1"]
+
+
+def test_list_steps_stops_paging_at_steps_older_than_since():
+    pages = [{"Steps": [_step("s-3", "a", _t(15), _t(15)), _step("s-2", "a", _t(13), _t(13))]},
+             {"Steps": [_step("s-1", "a", _t(12), _t(12))]},
+             {"Steps": [_step("s-0", "a", _t(11), _t(11))]}]
+    emr = ListingEmr(active=[{"Id": "j-A", "Name": "x"}], steps={"j-A": pages})
+    c = ProvisionedCollector(None, clients={"emr": emr, "s3": None, "cloudwatch": None})
+    assert [r.ref.run_id for r in c.list_runs(_t(14), None)] == ["s-3"]
+    assert emr.step_pages == [("j-A", 0)]  # pages 2 and 3 were never requested
+
+
+def test_window_resumes_shared_steps_and_keeps_page_overflow():
+    pages = [{"Steps": [_step("s-future", "x", _t(16)), _step("s-new", "x", _t(15)),
+                        _step("s-middle", "x", _t(13, 12))]},
+             {"Steps": [_step("s-old", "x", _t(13))]}]
+    emr = ListingEmr(active=[{"Id": "j-A", "Name": "shared"}], steps={"j-A": pages})
+    collector = ProvisionedCollector(None, clients={"emr": emr})
+    window = RunWindow(_t(16))
+    for day, expected in [(15, ["s-new"]), (14, []), (13, ["s-middle", "s-old"])]:
+        runs = collector.list_runs(_t(day), "shared", window=window)
+        assert [r.ref.run_id for r in runs] == expected
+        assert all(r.cluster_name == "shared" and r.name == "x" for r in runs)
+        assert ("list_clusters", {"CreatedAfter": _t(day), "CreatedBefore": _t(day + 1)}) in emr.calls
+        window.before = _t(day)
+    assert emr.step_pages == [("j-A", 0), ("j-A", 1)]
+    assert ("list_steps", {"ClusterId": "j-A", "Marker": "1"}) in emr.calls
+    assert sum("ClusterStates" in args for _, args in emr.calls) == 1
+
+
+def _ev_run(app="application_1_0001", base="sparklogs"):
+    from emrscope.model import EventLogSource, Run
+    return Run(ref=REF, name="x", state="COMPLETED",
+               event_log=EventLogSource("s3", [f"s3://bkt/{base}/{app}"], app))
+
+
+def _prov(s3):
+    return ProvisionedCollector(None, clients={"emr": FakeClient({}), "s3": s3, "cloudwatch": None})
+
+
+def test_rolling_event_log_keys_cannot_escape_dest(tmp_path):
+    good = "sparklogs/eventlog_v2_application_1_0001/events_1_application_1_0001"
+    s3 = FakeS3({good: b"{}",
+                 "sparklogs/eventlog_v2_application_1_0001/../../../../evil": b"x",
+                 "sparklogs/eventlog_v2_application_1_0001//events_2_x": b"x",
+                 "sparklogs/eventlog_v2_application_1_0001/appstatus_application_1_0001": b"x"})
+    dest = tmp_path / "cache" / "eventlog"
+    out = _prov(s3).download_event_log(_ev_run(), dest)
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()) == [
+        "eventlog_v2_application_1_0001/events_1_application_1_0001"]
+    assert out == dest / "eventlog_v2_application_1_0001"
+    assert not (tmp_path / "evil").exists() and not list(tmp_path.rglob("evil"))
+
+
+@pytest.mark.parametrize("keys,expected", [
+    (["application_1_0001.lz4"], "application_1_0001.lz4"),
+    (["application_1_0001_1.zstd", "application_1_0001_2.zstd.inprogress"],
+     "application_1_0001_2.zstd.inprogress"),  # the latest attempt wins
+    (["application_1_0001_2.gz.inprogress", "application_1_0001_2.gz"],
+     "application_1_0001_2.gz"),  # same attempt: the finished log wins
+    (["application_1_00012", "application_1_0001.snappy"], "application_1_0001.snappy"),
+    (["eventlog_v2_application_1_0001/events_1_application_1_0001",
+      "eventlog_v2_application_1_0001_2/events_1_application_1_0001_2.zstd"],
+     "eventlog_v2_application_1_0001_2"),
+])
+def test_event_log_locator_accepts_attempts_and_codecs(tmp_path, keys, expected):
+    s3 = FakeS3({f"sparklogs/{k}": b"{}\n" for k in keys})
+    out = _prov(s3).download_event_log(_ev_run(), tmp_path)
+    assert out == tmp_path / expected and out.exists()
+
+
+def test_event_log_locator_ignores_other_apps(tmp_path):
+    s3 = FakeS3({"sparklogs/application_1_00012": b"x",
+                 "sparklogs/eventlog_v2_application_1_00012/events_1_x": b"x"})
+    assert _prov(s3).download_event_log(_ev_run(), tmp_path) is None
+
+
+def test_redownload_keeps_matching_files_and_drops_stale(tmp_path):
+    key = "sparklogs/eventlog_v2_application_1_0001/events_1_application_1_0001"
+    s3 = FakeS3({key: b"{}\n"})
+    c = _prov(s3)
+    out = c.download_event_log(_ev_run(), tmp_path)
+    (tmp_path / "application_1_0001_old_attempt").write_bytes(b"stale")
+    assert c.download_event_log(_ev_run(), tmp_path) == out
+    assert s3.gets == [key]  # size matched: not fetched again
+    assert not (tmp_path / "application_1_0001_old_attempt").exists()
+
+
+def test_event_log_download_reports_progress(tmp_path):
+    s3 = FakeS3({f"sparklogs/eventlog_v2_application_1_0001/events_{i}_a": b"x" * 10
+                 for i in (1, 2)})
+    seen = []
+    _prov(s3).download_event_log(_ev_run(), tmp_path, progress=seen.append)
+    assert seen[-1] == "Downloading event log 2/2 (0.0 MB)" and len(seen) == 2
+
+
+def test_expired_token_on_event_log_get_is_auth_error(tmp_path):
+    from emrscope.auth import AuthError
+
+    key = "sparklogs/application_1_0001"
+    err = ClientError({"Error": {"Code": "ExpiredToken", "Message": "x"},
+                       "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject")
+    with pytest.raises(AuthError) as e:
+        _prov(FakeS3({key: b"x"}, errors={key: err})).download_event_log(_ev_run(), tmp_path)
+    assert e.value.kind == "expired"
+
+
+def test_expired_token_on_controller_log_is_not_swallowed(tmp_path):
+    from emrscope.auth import AuthError
+
+    with mock_aws():
+        run = _collector(_s3_with_stderr(None)).describe(REF)
+    keys = {u.split("bkt/", 1)[1]: b"x" for u in run.driver_log_uris}
+    controller = next(k for k in keys if k.endswith("controller.gz"))
+    expired = ClientError({"Error": {"Code": "ExpiredToken"}}, "GetObject")
+    denied = ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+    c = _prov(FakeS3(keys, errors={controller: denied}))
+    assert len(c.download_driver_logs(run, tmp_path / "a")) == 2  # the user's degrade
+    assert run.details["controller_read_error"] is True
+    c = _prov(FakeS3(keys, errors={controller: expired}))
+    with pytest.raises(AuthError):
+        c.download_driver_logs(run, tmp_path / "b")
+
+
+def test_executor_log_summary_maps_expired_token():
+    from emrscope.auth import AuthError
+
+    with mock_aws():
+        run = _collector(_s3_with_stderr(b"application_1_0001")).describe(REF)
+
+    class Expired:
+        def get_paginator(self, op):
+            class P:
+                def paginate(self, **kw):
+                    raise ClientError({"Error": {"Code": "ExpiredToken"}}, "ListObjectsV2")
+            return P()
+
+    with pytest.raises(AuthError):
+        _prov(Expired()).executor_log_summary(run)

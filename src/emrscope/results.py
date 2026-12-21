@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from emrscope.config import emrscope_home
-from emrscope.report import merged_config_changes, to_json
+from emrscope.report import to_json
 
 if TYPE_CHECKING:
     from emrscope.analyze import AnalysisResult
@@ -42,8 +42,7 @@ def save_result(result: AnalysisResult, cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     data = {"run_key": cache_dir.name,
             "analysed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            **json.loads(to_json(result)),
-            "config_changes": merged_config_changes(result.findings)}
+            **json.loads(to_json(result))}  # to_json includes the merged config_changes
     path = cache_dir / RESULT_NAME
     tmp = path.with_name(RESULT_NAME + ".tmp")
     tmp.write_text(json.dumps(data, indent=2))

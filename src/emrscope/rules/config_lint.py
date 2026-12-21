@@ -71,7 +71,7 @@ def java_serializer(ctx):
         f"spark.serializer is {ser or 'unset (defaults to JavaSerializer)'}; Java "
         "serialization is slower and larger than Kryo for RDD shuffles and caching.",
         "Use Kryo (spark.serializer=org.apache.spark.serializer.KryoSerializer).",
-        evidence={"serializer": ser or None},
+        evidence={"serializer": ser or "unset (default JavaSerializer)"},
         config_changes={"spark.serializer": KRYO})]
 
 
@@ -117,7 +117,7 @@ def low_default_parallelism(ctx):
         "C006", "config", Severity.WARNING, "Low default parallelism",
         why + "; RDD operations will run too few tasks to use the cluster.",
         f"Set spark.default.parallelism to about 3x total cores ({target}).",
-        evidence={"default_parallelism": par, "total_cores": total},
+        evidence={"default_parallelism": par, "total_cores": total, "executor_cores": cores},
         config_changes={"spark.default.parallelism": str(target)})]
 
 
@@ -130,12 +130,23 @@ def serverless_preinit_idle(ctx):
     cap = details.get("initial_capacity") or {}
     stop = details.get("auto_stop") or {}
     workers = {k: int((v or {}).get("workerCount") or 0) for k, v in cap.items()}
+    if not any(n > 0 for n in workers.values()):
+        return []
+    listed = ", ".join(f"{k}: {n}" for k, n in workers.items())
+    if stop.get("enabled") is False:
+        return [Finding(
+            "C007", "config", Severity.INFO, "Pre-initialised Serverless capacity left idle",
+            f"The application pre-initialises workers ({listed}) and auto-stop is disabled, "
+            "so pre-initialised workers are billed until the application is stopped.",
+            "Enable autoStopConfiguration (for batch schedules with a short "
+            "idleTimeoutMinutes) or drop pre-initialised capacity.",
+            evidence={"initial_workers": workers, "auto_stop_enabled": False})]
     idle = stop.get("idleTimeoutMinutes")
-    if not any(n > 0 for n in workers.values()) or idle is None or idle < 15:
+    if idle is None or idle < 15:
         return []
     return [Finding(
         "C007", "config", Severity.INFO, "Pre-initialised Serverless capacity left idle",
-        f"The application pre-initialises workers ({', '.join(f'{k}: {n}' for k, n in workers.items())}) "
+        f"The application pre-initialises workers ({listed}) "
         f"and auto-stops only after {idle} idle minutes; pre-initialised workers are billed "
         "while the application is started.",
         "For batch schedules, lower autoStopConfiguration idleTimeoutMinutes or drop "

@@ -114,14 +114,29 @@ def tiny_tasks(ctx):
         group by stage_id having count(*) >= ? and median(run_ms) < ?
         order by n desc, stage_id limit {CAP}""",
         [ctx.thresholds["tiny_task_min_tasks"], ctx.thresholds["tiny_task_ms"]])
+    if not rows:
+        return []
+    aqe_on = str(ctx.conf.get("spark.sql.adaptive.enabled", "")).strip().lower() != "false"
+    coalesce = "spark.sql.adaptive.coalescePartitions.enabled"
+    coalesce_off = str(ctx.conf.get(coalesce, "")).strip().lower() == "false"
+    changes: dict[str, str] = {}
+    if aqe_on and coalesce_off:
+        rec = f"Use fewer partitions or re-enable AQE coalescing ({coalesce}=true)."
+        changes = {coalesce: "true"}
+    elif aqe_on:
+        # AQE already coalesces shuffle partitions, so these are scan or RDD stages.
+        rec = ("Use fewer partitions: AQE coalescing is already on, so raise "
+               "spark.sql.files.maxPartitionBytes for scans or coalesce() the RDD.")
+    else:
+        rec = ("Use fewer partitions or enable AQE (spark.sql.adaptive.enabled=true), "
+               "which coalesces small shuffle partitions.")
     return [Finding(
         "S004", "skew", Severity.INFO, "Tiny tasks",
         f"Stage {sid}: {n} tasks with a median run time of {med:.0f} ms; scheduling "
         "overhead likely dominates.",
-        "Use fewer partitions or enable AQE coalescing "
-        "(spark.sql.adaptive.coalescePartitions.enabled=true).",
+        rec,
         evidence={"tasks": int(n), "median_ms": float(med)},
-        config_changes={"spark.sql.adaptive.coalescePartitions.enabled": "true"},
+        config_changes=dict(changes),
         stage_id=int(sid)) for sid, n, med in rows]
 
 
@@ -137,7 +152,7 @@ def spill(ctx):
         "Increase spark.sql.shuffle.partitions or executor memory so each task's data "
         "fits in memory.",
         evidence={"disk_spill_bytes": int(d), "memory_spill_bytes": int(m)},
-        stage_id=int(sid)) for sid, d, m in rows]
+        stage_id=int(sid), confidence="confirmed") for sid, d, m in rows]
 
 
 @rule("S006", "skew")
