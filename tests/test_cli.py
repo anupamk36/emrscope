@@ -256,7 +256,7 @@ def test_iam_policy_valid_json():
         "elasticmapreduce:GetPersistentAppUIPresignedURL",
         "elasticmapreduce:GetManagedScalingPolicy",
         "emr-serverless:Get*", "emr-serverless:List*", "s3:GetObject", "s3:ListBucket",
-        "cloudwatch:GetMetricData", "sts:GetCallerIdentity",
+        "cloudwatch:GetMetricData", "pricing:GetProducts", "sts:GetCallerIdentity",
     }
 
 

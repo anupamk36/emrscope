@@ -37,6 +37,7 @@
         "s3:GetObject",
         "s3:ListBucket",
         "cloudwatch:GetMetricData",
+        "pricing:GetProducts",
         "sts:GetCallerIdentity"
       ],
       "Resource": "*"
