@@ -1,0 +1,34 @@
+[project]
+name = "emrscope"
+version = "0.1.0"
+description = "Analyse AWS EMR Spark runs"
+requires-python = ">=3.11"
+dependencies = [
+    "boto3", "duckdb", "pyarrow", "orjson", "zstandard", "lz4",
+    "typer", "rich", "pygments", "pyyaml", "requests", "fastapi", "uvicorn",
+]
+
+[project.optional-dependencies]
+copilot = ["microsoft-copilot-sdk==2.0.14", "truststore"]
+
+[project.scripts]
+emrscope = "emrscope.cli:app"
+
+[dependency-groups]
+dev = ["pytest", "moto[s3]", "httpx2"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# The built SPA is gitignored; artifacts ships it in every target (sdist and wheel), so a wheel
+# built from the sdist still has the UI. Run `make ui-build` first, or use `make dist`.
+artifacts = ["src/emrscope/web/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/emrscope"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
