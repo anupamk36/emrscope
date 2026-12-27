@@ -47,3 +47,39 @@ def test_invalid_source_settings_rejected(tmp_path, body, message):
     p = tmp_path / "c.yaml"; p.write_text(body)
     with pytest.raises(ValueError, match=message):
         load_config(p)
+
+
+_ENV = """environments:
+  - name: qa
+    account: "123456789012"
+    region: us-east-1
+    jar_root: s3://my-resources/code/
+    log_roots: {provisioned: [s3://my-logs/emr/]}
+    paired_fixture: {jar: app.jar, main_class: com.example.Main}
+tags: {component: team_job, version: team_version}
+"""
+
+
+def test_environments_and_tags_parse(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text(_ENV)
+    cfg = load_config(p)
+    env = cfg.environments_for("123456789012", "us-east-1")[0]
+    assert env.name == "qa" and env.paired_fixture.jar == "app.jar" and not env.production
+    assert env.provisioned_log_roots == ("s3://my-logs/emr/",) and env.serverless_log_roots == ()
+    assert cfg.regions_for("123456789012") == ["us-east-1"] and cfg.regions_for("999999999999") == []
+    assert (cfg.component_tag, cfg.version_tag) == ("team_job", "team_version")
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ('account: "123456789012"', "account: 123456789012", "account"),
+    ("region: us-east-1", "region: nowhere", "region"),
+    ("jar_root: s3://my-resources/code/", "jar_root: s3://my-resources/code", "jar_root"),
+    ("provisioned: [s3://my-logs/emr/]", "provisioned: [http://x/]", "log_roots"),
+    ("{jar: app.jar, main_class: com.example.Main}", "{jar: app.jar}", "paired_fixture"),
+    ("name: qa", "nme: qa", "Unknown key"),
+    ("version: team_version", "vrsion: x", "tags"),
+])
+def test_invalid_environment_settings_rejected(tmp_path, old, new, message):
+    p = tmp_path / "c.yaml"; p.write_text(_ENV.replace(old, new))
+    with pytest.raises(ValueError, match=message):
+        load_config(p)

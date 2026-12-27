@@ -30,7 +30,7 @@ class Sandbox(BaseModel):
     isolated: Literal[True]
 
     def destination(self, variant: str) -> str:
-        # app-spark-commons getProtocol uses only context.split("/")(1).
+        # Each variant gets its own prefix so the two runs can never write to the same place.
         return f"{self.root}-{variant}/"
 
     def pairs(self) -> list[dict]:

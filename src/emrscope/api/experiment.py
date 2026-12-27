@@ -8,7 +8,7 @@ import uuid
 from botocore.exceptions import ClientError
 
 from emrscope.auth import make_client
-from emrscope.collect.log_locations import account_environments
+from emrscope.config import Environment, load_config
 from emrscope.collect.sparksubmit import parse_spark_submit_args
 from emrscope.redact import redact_conf
 
@@ -20,7 +20,7 @@ _SPARK = {"spark.executor.cores", "spark.executor.memory", "spark.executor.memor
           "spark.dynamicAllocation.minExecutors", "spark.dynamicAllocation.maxExecutors"}
 
 
-def _submission(args: list[str], environments: tuple[str, ...]) -> dict:
+def _submission(args: list[str], environments: list[Environment]) -> dict:
     if not args or args[0] not in ("spark-submit", "/usr/bin/spark-submit", "/bin/spark-submit"):
         raise ValueError("This preview requires a direct spark-submit step, not a wrapper.")
     # Consume option values first: a --jars dependency is not the application.
@@ -52,10 +52,12 @@ def _submission(args: list[str], environments: tuple[str, ...]) -> dict:
     if not main:
         raise ValueError("Missing Spark main class.")
     jar = args[index]
-    match = re.fullmatch(r"s3://([a-z0-9-]+)-app-resources-s3/code/spark/([\w.-]+\.jar)", jar)
-    if not match or match[1] not in environments or args.count(jar) != 1:
-        raise ValueError("Expected one Spark application JAR in this account and region's resources bucket.")
-    env = match[1]
+    env = next((e.name for e in environments
+                if e.jar_root and jar.startswith(e.jar_root)
+                and re.fullmatch(r"[\w.-]+\.jar", jar[len(e.jar_root):])), None)
+    if not env or args.count(jar) != 1:
+        raise ValueError("Expected one Spark application JAR under a configured jar_root "
+                         "for this account and region.")
     params = {}
     hidden = False
     values = iter(args[index + 1:])
@@ -150,7 +152,7 @@ def replacement(emr, cluster: dict, groups: list, fleets: list) -> dict:
 
 
 def original_submission(session, account: str, report: dict, region: str) -> tuple[dict, dict]:
-    environments = account_environments(account, region)
+    environments = load_config().environments_for(account, region)
     if not environments or (report["run"].get("details", {}).get("region") or region) != region:
         raise ValueError("Select the original account and region for this execution.")
     ref = report["run"]["ref"]
@@ -267,11 +269,13 @@ def experiment_preview(session, account: str, report: dict, region: str, *, exec
     filename = key.rsplit("/", 1)[1]
     env = submission["environment"]
     serverless = ref["platform"] == "serverless"
-    if controlled and (serverless or not (env.startswith("qa-usw2") and filename == "app-classifier.jar"
-                           and submission["main_class"] == "com.example.classifier.Main"
-                           and submission["parameters"].get("--env") == env
-                           and submission["parameters"].get("--app", "Classifier").lower() == "classifier")):
-        raise ValueError("The paired fixture requires a provisioned QA Classifier step in us-west-2.")
+    environment = next(e for e in load_config().environments_for(account, region) if e.name == env)
+    fixture = environment.paired_fixture
+    if controlled and (serverless or not fixture or filename != fixture.jar
+                       or submission["main_class"] != fixture.main_class
+                       or submission["parameters"].get("--env") != env):
+        raise ValueError("The paired fixture requires a provisioned step matching this environment's "
+                         "paired_fixture JAR, main class and --env.")
     blockers, warnings, omitted_runner_fields = [], [], []
     if serverless:
         target, launch, settings = _serverless_plan(session, cid, step, blockers)
@@ -306,7 +310,7 @@ def experiment_preview(session, account: str, report: dict, region: str, *, exec
     if controlled and submission["hidden_arguments"]:
         warnings.append("Additional application arguments are hidden. Check their effect before replay.")
     if controlled and "--context" in submission["parameters"]:
-        blockers.append("Existing Classifier context requires review before replay.")
+        blockers.append("The existing --context argument requires review before replay.")
     if not controlled and (not baseline_s or baseline_s < 0):
         blockers.append("Missing original execution duration.")
     if not metadata.get("ETag") or not metadata.get("LastModified") or not start:
@@ -319,7 +323,7 @@ def experiment_preview(session, account: str, report: dict, region: str, *, exec
     prefix = f"s3://{bucket}/emrscope/experiments/{trial_id or uuid.uuid4().hex}"
     return {"submission": submission, "current_object": metadata, "warnings": warnings,
             "omitted_runner_fields": omitted_runner_fields,
-            "production": env.startswith("prod-"), "controlled": controlled, "baseline_s": baseline_s,
+            "production": environment.production, "controlled": controlled, "baseline_s": baseline_s,
             "fingerprint": fingerprint, "mode": mode, "blockers": blockers,
             "replacement": {"subnet": launch.get("Instances", {}).get("Ec2SubnetId"),
                             "bootstrap_count": len(launch.get("BootstrapActions", [])),

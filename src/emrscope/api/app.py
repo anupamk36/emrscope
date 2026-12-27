@@ -48,7 +48,6 @@ from emrscope.api.source import (CALL_SITE, CODE_FRAMES, MAX_FRAMES, method_fram
                                  version_and_source)
 from emrscope.auth import AuthError, aws_errors, make_session, verify
 from emrscope.collect.base import RunWindow, collector_for
-from emrscope.collect.log_locations import account_regions
 from emrscope.collect.s3util import Cancelled
 from emrscope.config import load_config
 from emrscope.parse.loader import open_db
@@ -290,7 +289,7 @@ def _deployed(report: dict, repo: str) -> dict:
     annotated tag is peeled to its commit."""
     found = version_and_source(report)
     if not found:
-        raise ApiError(404, "This run records no deployed version (no app_version tag and no "
+        raise ApiError(404, f"This run records no deployed version (no {load_config().version_tag} tag and no "
                             "-x.y.z suffix on the app or run name).")
     version, source = found
     for tag in (f"v{version}", version):
@@ -682,7 +681,7 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
             active[connection] = (time.monotonic() + 3600, access, identity.account)
         asyncio.get_running_loop().call_later(3600, forget, connection)
         return {"connection": connection, "account": identity.account,
-                "regions": account_regions(identity.account)}
+                "regions": load_config().regions_for(identity.account)}
 
     def connected(request: Request) -> tuple[TemporaryAccess, str]:
         connection = request.headers.get("x-emrscope-connection", "")
@@ -801,7 +800,7 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
         report = saved_report(run_key)
         if report.get("analysed_at") != analysed_at:
             raise ApiError(409, "This execution was re-analysed. Reload the report before previewing.")
-        if region not in account_regions(account):
+        if region not in load_config().regions_for(account):
             raise ApiError(422, "Choose a configured region for the connected account.")
         with _aws(None):
             try:
@@ -816,7 +815,7 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
     # Registered before /{sha}, which would otherwise take "deployed" as a commit.
     @app.get("/api/results/{run_key}/source/{repo}/deployed")
     def source_deployed(run_key: str, repo: str) -> dict:
-        """The commit of the run's deployed version tag (app_version, else the app or run
+        """The commit of the run's deployed version tag (the configured tag, else the app or run
         name's -x.y.z suffix): {version, version_source, tag, sha}."""
         return _deployed(saved_report(run_key), repo)
 
@@ -1271,7 +1270,7 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
         if not trial["lock"].acquire(blocking=False):
             raise ApiError(409, "An action is already in progress.")
         try:
-            region = trial.get("region", "us-west-2")  # legacy QA receipts
+            region = trial.get("region") or next(iter(load_config().regions_for(account)), "us-east-1")
             jar = Path(artifacts.name) / f"{trial_id}.jar"
             current = trial.get("comparison") or {}
             if action == "delete":
@@ -1323,7 +1322,7 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
             if action == "build":
                 if "submitted" in trial:
                     raise ApiError(409, "This experiment was already submitted.")
-                if not body.builder or body.region not in account_regions(account):
+                if not body.builder or body.region not in load_config().regions_for(account):
                     raise ApiError(422, "Choose a build method and the original execution region.")
                 trial.pop("checksum", None)
                 trial.pop("approval", None)

@@ -465,3 +465,12 @@ def test_executor_log_summary_maps_expired_token():
 
     with pytest.raises(AuthError):
         _prov(Expired()).executor_log_summary(run)
+
+
+def test_no_configured_environment_means_no_fallback_locations(tmp_path, monkeypatch):
+    from emrscope.collect.log_locations import _roots
+
+    monkeypatch.setenv("EMRSCOPE_HOME", str(tmp_path / "empty"))
+    monkeypatch.chdir(tmp_path)
+    arn = "arn:aws:elasticmapreduce:us-west-2:900000000001:cluster/j-TEST"
+    assert list(_roots(arn, False)) == [] and list(_roots(arn, True)) == []

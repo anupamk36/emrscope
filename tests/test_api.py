@@ -20,6 +20,7 @@ from emrscope.model import Platform, Run, RunRef, RunSummary
 from emrscope.parse.loader import load_event_log
 from emrscope.parse.reader import discover_event_log_files
 from emrscope.results import save_result
+from tests.helpers.envconfig import write_config
 from tests.helpers.eventlog import EventLogBuilder, TaskSpec
 from tests.test_results import make_result
 
@@ -69,12 +70,9 @@ class Fake:
 
 @pytest.fixture(autouse=True)
 def source_config(tmp_path, monkeypatch):
-    """Every API test runs with a configured source owner and PR publishing enabled."""
-    home = tmp_path / "home"  # the same EMRSCOPE_HOME the env fixture uses
-    home.mkdir(exist_ok=True)
-    (home / "config.yaml").write_text("source:\n  owner: example-org\n  pull_requests: true\n")
-    monkeypatch.setenv("EMRSCOPE_HOME", str(home))
-    return home
+    """The same synthetic config, at the EMRSCOPE_HOME the env fixture uses."""
+    write_config(tmp_path / "home")
+    monkeypatch.setenv("EMRSCOPE_HOME", str(tmp_path / "home"))
 
 
 @pytest.fixture
@@ -852,14 +850,17 @@ def test_proposal_abstention_and_review_boundaries():
 
 def test_replay_requires_direct_synchronous_classifier_submit():
     from emrscope.api.experiment import _submission
+    from emrscope.config import load_config
+
+    envs = load_config().environments_for("900000000001", "us-west-2")
 
     jar = "s3://qa-usw2-app-resources-s3/code/spark/app-classifier.jar"
     with pytest.raises(ValueError, match="direct spark-submit"):
-        _submission(["bash", "-c", "spark-submit", "--class", "example.Main", jar], ("qa-usw2",))
+        _submission(["bash", "-c", "spark-submit", "--class", "example.Main", jar], envs)
     for extra in (["other.jar"], ["--conf", "spark.yarn.submit.waitAppCompletion=false"]):
         with pytest.raises(ValueError, match="Spark"):
             _submission(["spark-submit", "--class", "com.example.classifier.Main", *extra, jar,
-                         "--env", "qa-usw2"], ("qa-usw2",))
+                         "--env", "qa-usw2"], envs)
 
 
 def test_live_maven_output_reports_only_recognized_milestones():

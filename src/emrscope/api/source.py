@@ -13,6 +13,7 @@ from pathlib import Path
 from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment, Keyword, Name, String
 
+from emrscope.config import load_config
 from emrscope.redact import _KEY as _SECRET_NAME
 from emrscope.redact import _mask_userinfo, redact_text
 
@@ -92,12 +93,13 @@ def stage_frames(call_stack: str | None, name: str | None) -> list[dict]:
 
 
 def version_and_source(report: dict) -> tuple[str, str] | None:
-    """(version, where it came from): the app_version tag, else a trailing -x.y.z of the
+    """(version, where it came from): the configured version tag, else a trailing -x.y.z of the
     Spark app name, else of the run name."""
     run = report.get("run") or {}
-    tag = str((run.get("tags") or {}).get("app_version") or "").strip()
+    tag_key = load_config().version_tag
+    tag = str((run.get("tags") or {}).get(tag_key) or "").strip()
     if re.fullmatch(_VERSION, tag):
-        return tag, "app_version"
+        return tag, tag_key
     for value, source in (((report.get("event_log") or {}).get("app_name"), "app_name"),
                           (run.get("name"), "run_name")):
         match = _TRAILING_VERSION.search(str(value or "").strip())

@@ -113,8 +113,8 @@ class Run:
     driver_log_uris: list[str] = field(default_factory=list)
     yarn_app_id: str | None = None
 
-    def job_identity(self, normalize: list[str]) -> str:
-        ident = self.tags.get("app_component") or self.name
+    def job_identity(self, normalize: list[str], component_tag: str = "app_component") -> str:
+        ident = self.tags.get(component_tag) or self.name
         for pat in normalize:
             ident = re.sub(pat, "", ident)
         return ident

@@ -21,8 +21,34 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
 }
 
 
+_ACCOUNT_RE = re.compile(r"\d{12}")
+_REGION_RE = re.compile(r"[a-z]{2}(-[a-z]+)+-\d+")
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_S3_DIR_RE = re.compile(r"s3://[a-z0-9.-]{3,63}/(?:[^\s?#]+/)?")
+_TAG_RE = re.compile(r"[A-Za-z0-9 _.:/=+@-]{1,128}")
+_ENV_KEYS = {"name", "account", "region", "production", "log_roots", "jar_root", "paired_fixture"}
 _OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _SOURCE_KEYS = {"owner", "pull_requests"}
+
+
+@dataclass(frozen=True)
+class Fixture:
+    """A job that may be replayed twice against pre-staged functional fixtures."""
+    jar: str
+    main_class: str
+
+
+@dataclass(frozen=True)
+class Environment:
+    """One AWS account and region the tool knows extra things about."""
+    name: str
+    account: str
+    region: str
+    production: bool = False
+    provisioned_log_roots: tuple[str, ...] = ()
+    serverless_log_roots: tuple[str, ...] = ()
+    jar_root: str | None = None
+    paired_fixture: Fixture | None = None
 
 
 @dataclass
@@ -33,6 +59,16 @@ class Config:
     source_owner: str | None = None
     # Opt-in: allow creating draft pull requests from a reviewed change. Off by default.
     source_pull_requests: bool = False
+    environments: list[Environment] = field(default_factory=list)
+    # EMR resource tags naming the job and its deployed version.
+    component_tag: str = "app_component"
+    version_tag: str = "app_version"
+
+    def environments_for(self, account: str, region: str) -> list[Environment]:
+        return [e for e in self.environments if (e.account, e.region) == (account, region)]
+
+    def regions_for(self, account: str) -> list[str]:
+        return sorted({e.region for e in self.environments if e.account == account})
 
 
 def emrscope_home() -> Path:
@@ -73,4 +109,61 @@ def load_config(path: Path | None = None) -> Config:
         if not isinstance(source["pull_requests"], bool):
             raise ValueError(f"{path}: source.pull_requests must be true or false")
         cfg.source_pull_requests = source["pull_requests"]
+    tags = data.get("tags") or {}
+    if not isinstance(tags, dict) or set(tags) - {"component", "version"}:
+        raise ValueError(f"{path}: 'tags' accepts only 'component' and 'version'")
+    for key, attr in (("component", "component_tag"), ("version", "version_tag")):
+        if key in tags:
+            if not _TAG_RE.fullmatch(str(tags[key])):
+                raise ValueError(f"{path}: tags.{key} is not a valid tag key")
+            setattr(cfg, attr, str(tags[key]))
+    environments = data.get("environments") or []
+    if not isinstance(environments, list):
+        raise ValueError(f"{path}: 'environments' must be a list")
+    cfg.environments = [_environment(path, i, item) for i, item in enumerate(environments)]
+    names = [(e.account, e.region, e.name) for e in cfg.environments]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{path}: environment names must be unique per account and region")
     return cfg
+
+
+def _environment(path: Path, index: int, item: object) -> Environment:
+    where = f"{path}: environments[{index}]"
+    if not isinstance(item, dict):
+        raise ValueError(f"{where} must be a mapping")
+    unknown = sorted(set(item) - _ENV_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown key(s) in {where}: {', '.join(unknown)}")
+    for key, pattern in (("name", _NAME_RE), ("account", _ACCOUNT_RE), ("region", _REGION_RE)):
+        # account must be quoted in YAML: an unquoted number loses leading zeros.
+        if not isinstance(item.get(key), str) or not pattern.fullmatch(item[key]):
+            raise ValueError(f"{where}.{key} is missing or invalid (quote the account number)")
+    if not isinstance(item.get("production", False), bool):
+        raise ValueError(f"{where}.production must be true or false")
+
+    def s3_dir(value: object, label: str) -> str:
+        if not isinstance(value, str) or not _S3_DIR_RE.fullmatch(value):
+            raise ValueError(f"{where}.{label} must be an s3://bucket/prefix/ path ending in /")
+        return value
+
+    roots = item.get("log_roots") or {}
+    if not isinstance(roots, dict) or set(roots) - {"provisioned", "serverless"}:
+        raise ValueError(f"{where}.log_roots accepts only 'provisioned' and 'serverless'")
+    parsed = {}
+    for kind in ("provisioned", "serverless"):
+        values = roots.get(kind) or []
+        if not isinstance(values, list):
+            raise ValueError(f"{where}.log_roots.{kind} must be a list")
+        parsed[kind] = tuple(s3_dir(v, f"log_roots.{kind}") for v in values)
+    fixture = item.get("paired_fixture")
+    if fixture is not None:
+        if (not isinstance(fixture, dict) or set(fixture) != {"jar", "main_class"}
+                or not all(isinstance(v, str) and v for v in fixture.values())):
+            raise ValueError(f"{where}.paired_fixture needs 'jar' and 'main_class'")
+        fixture = Fixture(fixture["jar"], fixture["main_class"])
+    return Environment(
+        name=item["name"], account=item["account"], region=item["region"],
+        production=item.get("production", False),
+        provisioned_log_roots=parsed["provisioned"], serverless_log_roots=parsed["serverless"],
+        jar_root=s3_dir(item["jar_root"], "jar_root") if "jar_root" in item else None,
+        paired_fixture=fixture)
