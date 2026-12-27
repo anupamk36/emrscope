@@ -42,6 +42,8 @@ def test_source_block_parses(tmp_path):
     ("source:\n  pull_requests: 'yes'\n", "source.pull_requests"),
     ("source:\n  ownr: example-org\n", "Unknown source key"),
     ("source: example-org\n", "'source' must be a mapping"),
+    ("source:\n  repo_template: app\n", "repo_template"),
+    ("source:\n  repo_template: '{name}/x'\n", "repo_template"),
 ])
 def test_invalid_source_settings_rejected(tmp_path, body, message):
     p = tmp_path / "c.yaml"; p.write_text(body)

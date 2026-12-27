@@ -28,7 +28,8 @@ _S3_DIR_RE = re.compile(r"s3://[a-z0-9.-]{3,63}/(?:[^\s?#]+/)?")
 _TAG_RE = re.compile(r"[A-Za-z0-9 _.:/=+@-]{1,128}")
 _ENV_KEYS = {"name", "account", "region", "production", "log_roots", "jar_root", "paired_fixture"}
 _OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
-_SOURCE_KEYS = {"owner", "pull_requests"}
+_SOURCE_KEYS = {"owner", "pull_requests", "repo_template"}
+_TEMPLATE_RE = re.compile(r"[A-Za-z0-9._-]{0,60}\{name\}[A-Za-z0-9._-]{0,30}")
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ class Config:
     source_owner: str | None = None
     # Opt-in: allow creating draft pull requests from a reviewed change. Off by default.
     source_pull_requests: bool = False
+    # How a job name maps to its likely repository; only a suggestion the user can change.
+    source_repo_template: str = "{name}"
     environments: list[Environment] = field(default_factory=list)
     # EMR resource tags naming the job and its deployed version.
     component_tag: str = "app_component"
@@ -109,6 +112,10 @@ def load_config(path: Path | None = None) -> Config:
         if not isinstance(source["pull_requests"], bool):
             raise ValueError(f"{path}: source.pull_requests must be true or false")
         cfg.source_pull_requests = source["pull_requests"]
+    if "repo_template" in source:
+        if not _TEMPLATE_RE.fullmatch(str(source["repo_template"])):
+            raise ValueError(f"{path}: source.repo_template must contain {{name}} and repository characters only")
+        cfg.source_repo_template = str(source["repo_template"])
     tags = data.get("tags") or {}
     if not isinstance(tags, dict) or set(tags) - {"component", "version"}:
         raise ValueError(f"{path}: 'tags' accepts only 'component' and 'version'")

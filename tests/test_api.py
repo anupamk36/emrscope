@@ -1963,3 +1963,10 @@ def test_publish_refused_unless_pull_requests_enabled(tmp_path):
     (tmp_path / "home" / "config.yaml").write_text("source:\n  owner: example-org\n")
     with pytest.raises(ValueError, match="source.pull_requests"):
         api.optimise.publish({"repo": "app-classifier", "branch": "main"}, {}, lambda *a, **k: None)
+
+
+def test_settings_reports_configuration_without_account_details(env):
+    body = env["client"].get("/api/settings").json()
+    assert body["source_owner"] == "example-org" and body["repo_template"] == "{name}"
+    assert "us-west-2" in body["regions"] and body["fixture_regions"] == ["us-west-2"]
+    assert "900000000001" not in str(body) and "s3://" not in str(body)

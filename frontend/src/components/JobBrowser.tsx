@@ -45,7 +45,7 @@ export default function JobBrowser({ account, regions = [], connection, visible 
   const size = [10, 25, 50, 100].includes(Number(storedSize)) ? Number(storedSize) : 25;
   const [sort, setSort] = useState<RunSort>({ field: "Started", dir: "descending" });
 
-  const defaultRegion = regions[0] ?? "eu-central-1";
+  const defaultRegion = regions[0] ?? "us-east-1";
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [updated, setUpdated] = useState("");

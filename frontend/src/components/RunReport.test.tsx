@@ -12,11 +12,16 @@ vi.mock("../api", async (importOriginal) => {
   return { ...actual, getResult: vi.fn(), diagnoseRun: vi.fn(), previewEvidence: vi.fn(),
     chatRun: vi.fn(), previewChat: vi.fn(), getSourceBranches: vi.fn(), getSourceLinks: vi.fn(),
     getStageDetail: vi.fn(), getDeployedSource: vi.fn(), getSourceFiles: vi.fn(), getExperimentPreview: vi.fn(),
-    experimentRequest: vi.fn(), getBuildProgress: vi.fn(), getCopilotModels: vi.fn(),
+    experimentRequest: vi.fn(), getBuildProgress: vi.fn(), getCopilotModels: vi.fn(), getSettings: vi.fn(),
     getExperimentHistory: vi.fn(), resumeTrial: vi.fn() };
 });
 
 const mocked = vi.mocked(api);
+const settings = {
+  source_owner: "example-org", repo_template: "app-{name}", component_tag: "app_component",
+  regions: ["us-west-2", "eu-central-1"], fixture_regions: ["us-west-2"],
+};
+beforeEach(() => { mocked.getSettings.mockResolvedValue(settings); });
 
 async function selectExperimentBranch(user: ReturnType<typeof userEvent.setup>, panel: ReturnType<typeof within>, execution = false) {
   if (!execution) await user.selectOptions(panel.getByLabelText("Optimisation scope"), "stage");
@@ -621,7 +626,7 @@ describe("RunReport", () => {
 
   it.each([
     ["Merger", "producer", "app-merger"],
-    ["", "qa-usw2-stg-app-purgerBatch-emr", "app-purger"],
+    ["", "Nightly ETL-2.4.0", "app-nightly-etl"],
     ["exporter", "unmapped", "app-exporter"],
   ])("infers the repository from tag %s or run %s", async (tag, name, expected) => {
     const user = userEvent.setup();

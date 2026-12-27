@@ -57,7 +57,7 @@ export default function RunFilters({
         </div>
         <div className="field">
           <label htmlFor="filter-region">Region</label>
-          <input id="filter-region" list="region-options" placeholder="e.g. eu-central-1"
+          <input id="filter-region" list="region-options" placeholder="e.g. us-east-1"
             value={values.region} aria-invalid={!regionValid}
             onChange={(e) => onChange({ region: e.target.value.trim() })} />
           <datalist id="region-options">
@@ -81,7 +81,7 @@ export default function RunFilters({
         </div>
         <button type="button" onClick={onRefresh} disabled={loading || !regionValid}>Refresh</button>
       </div>
-      {!regionValid && <p className="field-hint">Enter a full region name, for example eu-central-1.</p>}
+      {!regionValid && <p className="field-hint">Enter a full region name, for example us-east-1.</p>}
       <div className="filter-bottom">
       <div className="tabs" role="tablist" aria-label="Platform">
         {PLATFORMS.map((p) => (

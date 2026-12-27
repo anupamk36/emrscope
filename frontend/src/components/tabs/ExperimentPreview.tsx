@@ -6,6 +6,7 @@ import { fmtBytes, fmtDuration } from "../../format";
 import { AnalysisRecovery, ComparisonTable, delta, History, ReviewedDiff, useHistory } from "./ExperimentHistory";
 import type { AnalysisResult, StageSummary } from "../../types";
 import { ModelPicker } from "../CopilotDiagnosis";
+import { useSettings } from "../../settings";
 import type { StagePin, useStageSource } from "./StageSource";
 
 function Elapsed({ initial = 0 }: { initial?: number }) {
@@ -77,7 +78,11 @@ export default function ExperimentPreview({ result, connection, stages, selected
   const picker = useRef<HTMLDetailsElement>(null);
   const { pin } = source;
   const savedRegion = result.run.details?.region;
-  const [region, setRegion] = useState(typeof savedRegion === "string" ? savedRegion : "us-west-2");
+  const settings = useSettings();
+  const [chosenRegion, setRegion] = useState<string>();
+  const originalRegion = typeof savedRegion === "string" ? savedRegion : undefined;
+  const region = chosenRegion ?? originalRegion ?? settings.regions[0] ?? "us-east-1";
+  const regionOptions = [...new Set([region, ...settings.regions])];
   const [builder, setBuilder] = useState<BuildProgress["builder"]>("local");
   const [controlled, setControlled] = useState(false);
   const [production, setProduction] = useState("");
@@ -468,7 +473,7 @@ export default function ExperimentPreview({ result, connection, stages, selected
           View history ({history.records.length})</button>}
         {connection && !checksum && !comparison && <label className="field">Original {serverless ? "job" : "step"} region
           <select disabled={busy || !!savedRegion} value={region} onChange={e => { setRegion(e.target.value); setPlan(undefined); }}>
-            <option>us-west-2</option><option>eu-central-1</option>
+            {regionOptions.map(r => <option key={r}>{r}</option>)}
           </select>
         </label>}
         {connection && !proposal && !plan?.approval &&
@@ -500,21 +505,21 @@ export default function ExperimentPreview({ result, connection, stages, selected
       {configure && <>
         <p>Maven verified · JAR SHA-256 <code>{checksum}</code></p>
         <p>Default: one candidate replay against this execution, with manual input and output checks.</p>
-        {!serverless && proposal?.repo === "app-classifier" && region === "us-west-2" &&
+        {!serverless && settings.fixture_regions.includes(region) &&
           <label><input type="checkbox" checked={controlled} disabled={busy} onChange={e => {
             setControlled(e.target.checked); setPlan(undefined); setApproved(false);
-          }} /> Use paired QA Classifier runs with pre-staged functional fixtures instead</label>}
+          }} /> Use paired runs with pre-staged functional fixtures instead</label>}
         {controlled && <details open>
-          <summary>Required QA isolation settings</summary>
-          <p>Stage identical inputs in the configured Classifier functional-test bucket under
+          <summary>Required isolation settings</summary>
+          <p>Stage identical inputs in your functional-test bucket under
             {" "}<code>func-test/emrscope-&lt;id&gt;-baseline/</code> and <code>func-test/emrscope-&lt;id&gt;-candidate/</code>.
             Use a fresh ID. Verify this version uses those prefixes for all reads, writes and preprocessing,
             including the logical bucket names. Supply the original build checksum from the release record.
             Save the following with your actual paths and all datasets in
             {" "}<code>~/.emrscope/replays/{result.run_key}.json</code>.</p>
-          <pre>{JSON.stringify({ snapshot: "frozen-snapshot-id", environment: plan?.submission.environment ?? "qa-usw2",
+          <pre>{JSON.stringify({ snapshot: "frozen-snapshot-id", environment: plan?.submission.environment ?? "your-environment-name",
             baseline_sha256: "replace-with-release-sha256",
-            root: "s3://your-qa-test-bucket/func-test/emrscope-example", datasets: { "classified-bucket/output/path": "parquet" },
+            root: "s3://your-test-bucket/func-test/emrscope-example", datasets: { "bucket/output/path": "parquet" },
             isolated: true }, null, 2)}</pre>
         </details>}
         <div className="filter-row">

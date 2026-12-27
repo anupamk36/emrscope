@@ -3,6 +3,7 @@ import {
   chatRun, diagnoseRun, getCopilotModels, previewChat, previewEvidence, type ChatTurn, type SourceFrameEvidence,
   type StageSourceEvidence,
 } from "../api";
+import { useSettings } from "../settings";
 
 interface SourcePin {
   repo: string;
@@ -12,9 +13,10 @@ interface SourcePin {
   commit_source?: "version_tag" | "branch";
 }
 
-function frameHref(repo: string, sha: string, frame: SourceFrameEvidence, line = frame.line): string {
+function frameHref(owner: string | null, repo: string, sha: string, frame: SourceFrameEvidence,
+  line = frame.line): string {
   const path = frame.path.split("/").map(encodeURIComponent).join("/");
-  return `https://github.com/example-org/${repo}/blob/${sha}/${path}#L${line}`;
+  return `https://github.com/${owner}/${repo}/blob/${sha}/${path}#L${line}`;
 }
 
 interface Exchange extends ChatTurn {
@@ -75,6 +77,7 @@ export default function CopilotDiagnosis({ runKey, analysedAt, pin, stage, model
   runKey: string; analysedAt: string; pin?: SourcePin; stage?: number;
   model?: string; setModel?: (model: string) => void;
 }) {
+  const owner = useSettings().source_owner;
   const chats = useContext(Chats);
   if (!chats) throw new Error("ChatProvider is required");
   const { environment, threads, save } = chats;
@@ -172,12 +175,12 @@ export default function CopilotDiagnosis({ runKey, analysedAt, pin, stage, model
                   {t.source.deployment_verified ? "Deployed version" : "Deployment unverified"}</small>
                 {t.source.frames?.length ? <ol aria-label="Frames sent">
                   {t.source.frames.map((f, index) => <li key={index}>
-                    <a href={frameHref(t.source!.repo, t.source!.sha, f)} target="_blank" rel="noreferrer">
+                    <a href={frameHref(owner, t.source!.repo, t.source!.sha, f)} target="_blank" rel="noreferrer">
                       {f.method ? `${f.method} · ` : ""}{f.file}:{f.line}</a>
                     {f.code_omitted ? <small> · code not sent ({f.code_omitted})</small>
                       : f.start_line !== undefined && <small> · lines {f.start_line}–{f.end_line}{f.truncated && " (cut)"}</small>}
                     {(f.nearby_candidates ?? []).map(({ line, operation }, i) =>
-                      <span key={i}> · <a href={frameHref(t.source!.repo, t.source!.sha, f, line)}
+                      <span key={i}> · <a href={frameHref(owner, t.source!.repo, t.source!.sha, f, line)}
                         target="_blank" rel="noreferrer">{operation} L{line}</a></span>)}
                   </li>)}
                 </ol> : <p><a href={t.source.href} target="_blank" rel="noreferrer">Call site L{t.source.call_site_line}</a>

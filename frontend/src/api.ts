@@ -65,6 +65,18 @@ export function getProfiles(): Promise<Profiles> {
   return request("/api/profiles");
 }
 
+export interface Settings {
+  source_owner: string | null;
+  repo_template: string;
+  component_tag: string;
+  regions: string[];
+  fixture_regions: string[];
+}
+
+export function getSettings() {
+  return request<Settings>("/api/settings");
+}
+
 export async function connect(block: string) {
   const fields: Record<string, string> = {};
   for (const line of block.split(/\r?\n/)) {
@@ -278,7 +290,8 @@ export function getSourceLinks(runKey: string, repo: string, sha: string): Promi
 
 export interface DeployedSource {
   version: string;
-  version_source: "app_version" | "app_name" | "run_name";
+  /** The configured version tag key, "app_name" or "run_name". */
+  version_source: string;
   tag: string;
   sha: string;
 }

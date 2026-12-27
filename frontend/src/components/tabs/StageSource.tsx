@@ -2,14 +2,16 @@ import { useState } from "react";
 import {
   ApiError, getDeployedSource, getSourceBranches, getSourceFiles, getSourceLinks,
   type DeployedSource, type SourceBranch,
+  type Settings,
 } from "../../api";
+import { useSettings } from "../../settings";
 import type { AnalysisResult } from "../../types";
 
-function suggestedRepo({ run }: AnalysisResult): string {
-  const component = run.tags?.app_component?.trim() || run.name;
-  const known = component.match(/classifier|producer|consumer|merger|purger/i);
-  const artifact = (known?.[0] ?? component).toLowerCase().replace(/^app-/, "");
-  return /^[a-z0-9][a-z0-9-]*$/.test(artifact) ? `app-${artifact}` : "";
+/** A starting guess from the job's tag or run name; the user can replace it. */
+function suggestedRepo({ run }: AnalysisResult, { component_tag, repo_template }: Settings): string {
+  const job = (run.tags?.[component_tag]?.trim() || run.name)
+    .toLowerCase().replace(/-\d+\.\d+\.\d+.*$/, "").replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return job ? repo_template.replace("{name}", job) : "";
 }
 
 export interface StagePin extends SourceBranch {
@@ -23,7 +25,9 @@ export interface StagePin extends SourceBranch {
 }
 
 export function useStageSource(result: AnalysisResult) {
-  const [repo, setRepo] = useState(() => suggestedRepo(result));
+  const settings = useSettings();
+  const [edited, setRepo] = useState<string>();
+  const repo = edited ?? suggestedRepo(result, settings);
   const [branches, setBranches] = useState<SourceBranch[]>([]);
   const [deployed, setDeployed] = useState<DeployedSource>();
   const [pin, setPin] = useState<StagePin>();
@@ -85,10 +89,11 @@ export function useStageSource(result: AnalysisResult) {
   const linked = pin ? `${Object.keys(pin.links).length} stages linked by unique filename. A call site may only trigger execution.` : "";
   const picker = (
     <section className="card" aria-label="Spark source mapping">
-      <h2>GitHub source · example-org</h2>
+      <h2>GitHub source{settings.source_owner && ` · ${settings.source_owner}`}</h2>
+      {!settings.source_owner && <p className="muted">Set source.owner in emrscope.yaml to read source code.</p>}
       <div className="filter-row">
         <label className="field">Repository
-          <input value={repo} placeholder="app-classifier" disabled={busy} maxLength={99}
+          <input value={repo} placeholder="repository name" disabled={busy} maxLength={99}
             onChange={e => { reset(); setBranches([]); setDeployed(undefined); setNote("");
               setRepo(e.target.value.trim().toLowerCase()); }} />
         </label>

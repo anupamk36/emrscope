@@ -227,7 +227,7 @@ def _check_profile(profile: str | None) -> None:
 def _check_region(region: str | None) -> None:
     if region is not None and not _REGION_RE.match(region):
         raise ApiError(400, f"Invalid region {redact_text(region)[:_MAX_MSG]!r}; "
-                            "expected for example eu-central-1")
+                            "expected for example us-east-1")
 
 
 def _validation_message(errors: list[dict]) -> str:
@@ -624,6 +624,14 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
         resp = _error(e.status_code, str(e.detail))
         resp.headers.update(e.headers or {})
         return resp
+
+    @app.get("/api/settings")
+    def settings() -> dict:
+        cfg = load_config()
+        return {"source_owner": cfg.source_owner, "repo_template": cfg.source_repo_template,
+                "component_tag": cfg.component_tag,
+                "regions": sorted({e.region for e in cfg.environments}),
+                "fixture_regions": sorted({e.region for e in cfg.environments if e.paired_fixture})}
 
     @app.get("/api/profiles")
     def profiles() -> dict:
