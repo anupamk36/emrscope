@@ -1,0 +1,6 @@
+{"application": {"applicationId": "APP", "name": "Producer-app", "releaseLabel": "emr-7.2.0", "type": "SPARK", "state": "STARTED",
+ "initialCapacity": {"Driver": {"workerCount": 1, "workerConfiguration": {"cpu": "4 vCPU", "memory": "16 GB"}},
+                     "Executor": {"workerCount": 1, "workerConfiguration": {"cpu": "4 vCPU", "memory": "16 GB"}}},
+ "maximumCapacity": {"cpu": "16 vCPU", "memory": "64 GB", "disk": "200 GB"},
+ "autoStopConfiguration": {"enabled": true, "idleTimeoutMinutes": 15},
+ "architecture": "X86_64"}}
