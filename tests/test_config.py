@@ -22,3 +22,28 @@ def test_unknown_threshold_key_rejected(tmp_path):
     p = tmp_path / "c.yaml"; p.write_text("thresholds:\n  skew_ration: 3\n")
     with pytest.raises(ValueError, match="skew_ration"):
         load_config(p)
+
+
+def test_source_defaults_are_off(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path); monkeypatch.setenv("EMRSCOPE_HOME", str(tmp_path / "home"))
+    cfg = load_config()
+    assert cfg.source_owner is None and cfg.source_pull_requests is False
+
+
+def test_source_block_parses(tmp_path):
+    p = tmp_path / "c.yaml"; p.write_text("source:\n  owner: example-org\n  pull_requests: true\n")
+    cfg = load_config(p)
+    assert cfg.source_owner == "example-org" and cfg.source_pull_requests is True
+
+
+@pytest.mark.parametrize("body, message", [
+    ("source:\n  owner: 'bad owner!'\n", "source.owner"),
+    ("source:\n  owner: -leading\n", "source.owner"),
+    ("source:\n  pull_requests: 'yes'\n", "source.pull_requests"),
+    ("source:\n  ownr: example-org\n", "Unknown source key"),
+    ("source: example-org\n", "'source' must be a mapping"),
+])
+def test_invalid_source_settings_rejected(tmp_path, body, message):
+    p = tmp_path / "c.yaml"; p.write_text(body)
+    with pytest.raises(ValueError, match=message):
+        load_config(p)

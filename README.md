@@ -70,6 +70,20 @@ uv run emrscope config init
 
 This creates `emrscope.yaml` in the current directory. EMRScope otherwise uses `$EMRSCOPE_HOME/config.yaml` (default: `~/.emrscope/config.yaml`) and then its built-in defaults. Analysis caches and local results are kept under `$EMRSCOPE_HOME` (default: `~/.emrscope`).
 
+## GitHub source access
+
+Source-code features (source links, pinned commits, reviewed changes) read repositories through the GitHub CLI, using the account you are signed in with. EMRScope stores no GitHub tokens. Sign in with `gh auth login` and, for organisations that use SAML SSO, authorise the token for that organisation.
+
+Enable source features in `emrscope.yaml`:
+
+```yaml
+source:
+  owner: your-org-or-user      # required for any source feature; reads are limited to this owner
+  pull_requests: false         # set true to allow creating draft PRs from a reviewed change
+```
+
+Without `owner`, source features return an error. Creating a draft PR also needs `pull_requests: true` and a separate confirmation in the dashboard. Nothing is pushed to the default branch.
+
 ## Dashboard workflow
 
 Start the local dashboard:

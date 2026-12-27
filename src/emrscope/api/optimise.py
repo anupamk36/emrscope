@@ -19,8 +19,15 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from emrscope.api.source import redact_code
+from emrscope.config import load_config
 
-OWNER = "example-org"
+
+def source_owner() -> str:
+    """The GitHub owner that source reads and reviewed changes may use. Set source.owner to enable."""
+    owner = load_config().source_owner
+    if not owner:
+        raise ValueError("Set source.owner in emrscope.yaml to read source code.")
+    return owner
 
 
 class Replacement(BaseModel):
@@ -194,8 +201,9 @@ def reviewed_change(edit: Edit, frames: list[dict], original: str, base: str) ->
 
 @contextmanager
 def source_archive(repo: str, sha: str):
+    owner = source_owner()
     with tempfile.TemporaryFile() as buf:
-        subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{OWNER}/{repo}/tarball/{sha}"],
+        subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{repo}/tarball/{sha}"],
                        stdout=buf, stderr=subprocess.PIPE, check=True, timeout=90)
         buf.seek(0)
         with tarfile.open(fileobj=buf, mode="r:gz") as archive:
@@ -335,11 +343,14 @@ def build(change: dict, destination: Path, main_class: str, *, local: bool, prog
 
 def publish(change: dict, comparison: dict, lookup) -> str:
     """Create a new ref only. On retry reconcile an existing ref/PR rather than force-pushing."""
+    if not load_config().source_pull_requests:
+        raise ValueError("Pull requests are disabled. Set source.pull_requests: true in emrscope.yaml.")
+    owner = source_owner()
     repo, target = change["repo"], change["branch"]
 
     def post(endpoint: str, data: dict) -> dict:
         res = subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "POST",
-                              f"repos/{OWNER}/{repo}/{endpoint}", "--input", "-"], input=json.dumps(data),
+                              f"repos/{owner}/{repo}/{endpoint}", "--input", "-"], input=json.dumps(data),
                              capture_output=True, text=True, check=True, timeout=30)
         return json.loads(res.stdout)
 
@@ -361,7 +372,7 @@ def publish(change: dict, comparison: dict, lookup) -> str:
         if ([p["sha"] for p in existing["parents"]] != [base["sha"]] or
                 sorted((f["filename"], f["sha"]) for f in existing["files"]) != sorted(expected)):
             raise ValueError("A different branch already exists. No changes were pushed.")
-        query = urlencode({"state": "all", "base": target, "head": f"{OWNER}:{branch}"})
+        query = urlencode({"state": "all", "base": target, "head": f"{owner}:{branch}"})
         pulls = lookup(repo, f"pulls?{query}")
         if pulls:
             if pulls[0]["state"] != "open" or not pulls[0]["draft"]:

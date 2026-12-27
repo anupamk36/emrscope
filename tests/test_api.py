@@ -67,6 +67,16 @@ class Fake:
         return {}
 
 
+@pytest.fixture(autouse=True)
+def source_config(tmp_path, monkeypatch):
+    """Every API test runs with a configured source owner and PR publishing enabled."""
+    home = tmp_path / "home"  # the same EMRSCOPE_HOME the env fixture uses
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text("source:\n  owner: example-org\n  pull_requests: true\n")
+    monkeypatch.setenv("EMRSCOPE_HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("EMRSCOPE_HOME", str(tmp_path / "home"))
@@ -1938,3 +1948,17 @@ def test_old_gh_without_slurp_says_to_upgrade(monkeypatch):
         api._github("app-classifier", "branches?per_page=100", paginate=True)
     assert raised.value.status == 502
     assert raised.value.error == "Upgrade the GitHub CLI (gh 2.48+ needed)"
+
+
+def test_source_reads_need_a_configured_owner(tmp_path, monkeypatch):
+    (tmp_path / "home" / "config.yaml").write_text("source: {}\n")
+    with pytest.raises(api.ApiError) as raised:
+        api._github("app-classifier", "branches?per_page=100")
+    assert raised.value.status == 400
+    assert "source.owner" in raised.value.error
+
+
+def test_publish_refused_unless_pull_requests_enabled(tmp_path):
+    (tmp_path / "home" / "config.yaml").write_text("source:\n  owner: example-org\n")
+    with pytest.raises(ValueError, match="source.pull_requests"):
+        api.optimise.publish({"repo": "app-classifier", "branch": "main"}, {}, lambda *a, **k: None)

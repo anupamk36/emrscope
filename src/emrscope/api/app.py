@@ -103,7 +103,13 @@ class ApiError(Exception):
         self.status, self.error, self.hint, self.kind = status, error, hint, kind
 
 
-_SOURCE_OWNER = optimise.OWNER
+def _owner() -> str:
+    try:
+        return optimise.source_owner()
+    except ValueError as exc:
+        raise ApiError(400, str(exc)) from None
+
+
 _CALL_SITE = CALL_SITE
 _SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -112,7 +118,8 @@ def _github(repo: str, path: str, *, paginate: bool = False, missing_ok: bool = 
     """Read-only `gh api` call. With missing_ok, a GitHub 404 returns None."""
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", repo):
         raise ApiError(400, "Enter a repository name such as my-app.")
-    command = ["gh", "api", "--hostname", "github.com", f"repos/{_SOURCE_OWNER}/{repo}/{path}"]
+    owner = _owner()
+    command = ["gh", "api", "--hostname", "github.com", f"repos/{owner}/{repo}/{path}"]
     if paginate:
         command.extend(["--paginate", "--slurp"])
     try:
@@ -128,7 +135,7 @@ def _github(repo: str, path: str, *, paginate: bool = False, missing_ok: bool = 
             return None
         if paginate and b"unknown flag" in stderr:  # --slurp arrived in gh 2.48
             raise ApiError(502, "Upgrade the GitHub CLI (gh 2.48+ needed)") from None
-        raise ApiError(502, f"Could not read {_SOURCE_OWNER}/{repo}. Check gh auth status "
+        raise ApiError(502, f"Could not read {owner}/{repo}. Check gh auth status "
                             "and repository access.") from None
     except json.JSONDecodeError:
         raise ApiError(502, "GitHub returned an invalid response.") from None
@@ -823,7 +830,7 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
         names = {f["file"] for stage in (report.get("summaries") or {}).get("stages", [])
                  for f in _stage_frames(stage)}
         files = _tree_files(repo, sha)
-        base = f"https://github.com/{_SOURCE_OWNER}/{repo}/blob/{sha}"
+        base = f"https://github.com/{_owner()}/{repo}/blob/{sha}"
         return {name: f"{base}/{quote(files[name][0]['path'])}"
                 for name in sorted(names) if len(files[name]) == 1}
 
@@ -834,7 +841,7 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
         report = load_result(run_key, root)
         if not report:
             raise ApiError(404, "No saved result for this run")
-        base = f"https://github.com/{_SOURCE_OWNER}/{repo}/blob/{sha}"
+        base = f"https://github.com/{_owner()}/{repo}/blob/{sha}"
         return {sid: f"{base}/{quote(item['path'])}#L{line}"
                 for sid, (item, line) in _source_sites(report, repo, sha).items()}
 
@@ -1356,6 +1363,8 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
                     raise ApiError(409, "This change was rejected. Save an updated review before publishing.")
                 if c.get("status") not in {"completed", "validated"}:
                     raise ApiError(409, "A successful replay is required before creating a draft PR.")
+                if not load_config().source_pull_requests:
+                    raise ApiError(403, "Pull requests are disabled. Set source.pull_requests: true in emrscope.yaml.")
                 if "url" not in trial:
                     change = trial.get("change")
                     if trial.get("monitor_only"):
