@@ -115,7 +115,8 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 
 def _github(repo: str, path: str, *, paginate: bool = False, missing_ok: bool = False):
     """Read-only `gh api` call. With missing_ok, a GitHub 404 returns None."""
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", repo):
+    # "." and ".." would rewrite the API path instead of naming a repository.
+    if repo in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", repo):
         raise ApiError(400, "Enter a repository name such as my-app.")
     owner = _owner()
     command = ["gh", "api", "--hostname", "github.com", f"repos/{owner}/{repo}/{path}"]

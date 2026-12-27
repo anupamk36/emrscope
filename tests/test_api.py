@@ -2001,3 +2001,10 @@ def test_github_auth_failures_say_what_to_do(monkeypatch, stderr, message):
     with pytest.raises(api.ApiError) as raised:
         api._github("app-classifier", "branches")
     assert message in raised.value.error
+
+
+@pytest.mark.parametrize("repo", [".", ".."])
+def test_dot_repository_names_never_reach_github(env, monkeypatch, repo):
+    monkeypatch.setattr(api.subprocess, "run", lambda *a, **kw: pytest.fail("gh must not run"))
+    with pytest.raises(api.ApiError):
+        api._github(repo, "branches")

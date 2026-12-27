@@ -106,7 +106,7 @@ If `provider` is unset, Copilot is used when installed, otherwise the Claude API
 
 EMRScope reads log locations from the cluster or application. Describe your accounts only if you need fallback log roots, production flags, or replay. Run `uv run emrscope config init` for a commented template covering `environments`, `tags`, `source` and `build`.
 
-Verification builds run Maven either locally or offline in Docker. For Docker, provide an image with Maven and your dependencies already cached and name it in `build.docker_image` (default `emrscope-build:local`).
+Verification builds run Maven either locally or offline in Docker. A build executes the repository's code and plugins: a local build runs with your user account, including access to files such as `~/.aws`, so only use it for repositories you trust. The Docker build has no network and mounts only the temporary checkout. For Docker, provide an image with Maven and your dependencies already cached and name it in `build.docker_image` (default `emrscope-build:local`).
 
 ## Dashboard workflow
 
