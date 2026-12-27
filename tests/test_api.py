@@ -1970,3 +1970,34 @@ def test_settings_reports_configuration_without_account_details(env):
     assert body["source_owner"] == "example-org" and body["repo_template"] == "{name}"
     assert "us-west-2" in body["regions"] and body["fixture_regions"] == ["us-west-2"]
     assert "900000000001" not in str(body) and "s3://" not in str(body)
+
+
+def test_repository_search_stays_inside_the_configured_owner(env, monkeypatch):
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(command)
+        items = [{"name": "etl-jobs", "owner": {"login": "Example-Org"}},
+                 {"name": "leak", "owner": {"login": "someone-else"}}]
+        return api.subprocess.CompletedProcess(command, 0, json.dumps({"items": items}))
+
+    monkeypatch.setattr(api.subprocess, "run", run)
+    assert env["client"].get("/api/source/search", params={"q": "etl"}).json() == ["etl-jobs"]
+    assert "q=etl in:name user:example-org fork:true" in seen[0]
+    for query in ("etl user:other", "a b", "", "x" * 101):
+        assert env["client"].get("/api/source/search", params={"q": query}).status_code == 400
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("stderr, message", [
+    (b"gh: Bad credentials (HTTP 401)", "gh auth login"),
+    (b"gh: Resource protected by SAML (HTTP 403)", "SAML SSO"),
+])
+def test_github_auth_failures_say_what_to_do(monkeypatch, stderr, message):
+    def run(command, **kwargs):
+        raise api.subprocess.CalledProcessError(1, command, stderr=stderr)
+
+    monkeypatch.setattr(api.subprocess, "run", run)
+    with pytest.raises(api.ApiError) as raised:
+        api._github("app-classifier", "branches")
+    assert message in raised.value.error

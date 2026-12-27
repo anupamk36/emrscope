@@ -65,6 +65,11 @@ export function getProfiles(): Promise<Profiles> {
   return request("/api/profiles");
 }
 
+/** Repository names under the configured owner that match the query. */
+export function searchRepos(query: string) {
+  return request<string[]>(`/api/source/search?q=${encodeURIComponent(query)}`);
+}
+
 export interface Settings {
   source_owner: string | null;
   repo_template: string;

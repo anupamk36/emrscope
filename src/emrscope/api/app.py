@@ -121,6 +121,10 @@ def _github(repo: str, path: str, *, paginate: bool = False, missing_ok: bool = 
     command = ["gh", "api", "--hostname", "github.com", f"repos/{owner}/{repo}/{path}"]
     if paginate:
         command.extend(["--paginate", "--slurp"])
+    return _gh(command, f"{owner}/{repo}", paginate=paginate, missing_ok=missing_ok)
+
+
+def _gh(command: list[str], label: str, *, paginate: bool = False, missing_ok: bool = False):
     try:
         response = subprocess.run(command, capture_output=True, check=True, timeout=30)
         return json.loads(response.stdout)
@@ -134,10 +138,28 @@ def _github(repo: str, path: str, *, paginate: bool = False, missing_ok: bool = 
             return None
         if paginate and b"unknown flag" in stderr:  # --slurp arrived in gh 2.48
             raise ApiError(502, "Upgrade the GitHub CLI (gh 2.48+ needed)") from None
-        raise ApiError(502, f"Could not read {owner}/{repo}. Check gh auth status "
-                            "and repository access.") from None
+        if b"(HTTP 401)" in stderr or b"gh auth login" in stderr:
+            raise ApiError(502, "GitHub CLI is not signed in. Run gh auth login.") from None
+        if b"(HTTP 403)" in stderr:
+            raise ApiError(502, f"GitHub refused access to {label}. The token may lack repository "
+                                "read access or SAML SSO approval (gh auth refresh).") from None
+        raise ApiError(502, f"Could not read {label}. Check gh auth status and repository access.") from None
     except json.JSONDecodeError:
         raise ApiError(502, "GitHub returned an invalid response.") from None
+
+
+def _search_repos(query: str) -> list[str]:
+    """Repository names under the configured owner that match a job name."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", query):
+        raise ApiError(400, "Search with letters, digits, '.', '_' or '-'.")
+    owner = _owner()
+    reply = _gh(["gh", "api", "--hostname", "github.com", "--method", "GET", "search/repositories",
+                 "-f", f"q={query} in:name user:{owner} fork:true", "-F", "per_page=20"], f"{owner} repositories")
+    try:
+        # The owner filter is repeated here so a search result can never widen the allowed owner.
+        return [item["name"] for item in reply["items"] if item["owner"]["login"].lower() == owner.lower()]
+    except (KeyError, TypeError, AttributeError):
+        raise ApiError(502, "Unexpected GitHub response") from None
 
 
 def _unexpected_github() -> ApiError:
@@ -632,6 +654,10 @@ def create_app(cache_root: Path | None = None, web_dir: Path | None = None) -> F
                 "component_tag": cfg.component_tag,
                 "regions": sorted({e.region for e in cfg.environments}),
                 "fixture_regions": sorted({e.region for e in cfg.environments if e.paired_fixture})}
+
+    @app.get("/api/source/search")
+    def source_search(q: str) -> list[str]:
+        return _search_repos(q)
 
     @app.get("/api/profiles")
     def profiles() -> dict:

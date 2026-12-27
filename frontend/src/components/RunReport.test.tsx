@@ -13,6 +13,7 @@ vi.mock("../api", async (importOriginal) => {
     chatRun: vi.fn(), previewChat: vi.fn(), getSourceBranches: vi.fn(), getSourceLinks: vi.fn(),
     getStageDetail: vi.fn(), getDeployedSource: vi.fn(), getSourceFiles: vi.fn(), getExperimentPreview: vi.fn(),
     experimentRequest: vi.fn(), getBuildProgress: vi.fn(), getCopilotModels: vi.fn(), getSettings: vi.fn(),
+    searchRepos: vi.fn(),
     getExperimentHistory: vi.fn(), resumeTrial: vi.fn() };
 });
 
@@ -622,6 +623,22 @@ describe("RunReport", () => {
     expect(screen.getByRole("button", { name: "Stage 0 detail" })).toBeTruthy();
     await user.click(within(tabs).getByRole("tab", { name: "Executors" }));
     expect(screen.getByRole("table", { name: "Executors" })).toBeTruthy();
+  });
+
+  it("searches the owner's repositories and only uses the one picked", async () => {
+    const user = userEvent.setup();
+    const detail = visualDetail();
+    detail.result.run.name = "Nightly ETL";
+    mocked.getResult.mockResolvedValue(detail);
+    mocked.searchRepos.mockResolvedValue(["etl-jobs", "nightly-etl"]);
+    renderReport();
+    await user.click(await screen.findByRole("tab", { name: "Jobs & Stages" }));
+    const input = screen.getByLabelText<HTMLInputElement>("Repository");
+    await user.click(screen.getByRole("button", { name: "Search repositories" }));
+    const picker = await screen.findByLabelText("Matching repositories");
+    expect(input.value).toBe("app-nightly-etl");
+    await user.selectOptions(picker, "etl-jobs");
+    expect(input.value).toBe("etl-jobs");
   });
 
   it.each([

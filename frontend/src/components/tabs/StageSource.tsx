@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  ApiError, getDeployedSource, getSourceBranches, getSourceFiles, getSourceLinks,
+  ApiError, getDeployedSource, getSourceBranches, getSourceFiles, getSourceLinks, searchRepos,
   type DeployedSource, type SourceBranch,
   type Settings,
 } from "../../api";
@@ -34,6 +34,28 @@ export function useStageSource(result: AnalysisResult) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [matches, setMatches] = useState<string[]>();
+
+  function choose(name: string) {
+    reset();
+    setBranches([]);
+    setDeployed(undefined);
+    setNote("");
+    setRepo(name);
+  }
+
+  async function search() {
+    setBusy(true);
+    setError("");
+    try {
+      // Search by the bare job name; the template is only a guess about naming.
+      setMatches(await searchRepos(repo));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not search GitHub.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function reset() {
     setPin(undefined);
@@ -94,9 +116,18 @@ export function useStageSource(result: AnalysisResult) {
       <div className="filter-row">
         <label className="field">Repository
           <input value={repo} placeholder="repository name" disabled={busy} maxLength={99}
-            onChange={e => { reset(); setBranches([]); setDeployed(undefined); setNote("");
-              setRepo(e.target.value.trim().toLowerCase()); }} />
+            onChange={e => { setMatches(undefined); choose(e.target.value.trim()); }} />
         </label>
+        <button type="button" disabled={busy || !repo || !settings.source_owner} onClick={search}>
+          Search repositories
+        </button>
+        {!!matches?.length && <label className="field">Matching repositories
+          <select value={matches.includes(repo) ? repo : ""} disabled={busy}
+            onChange={e => { if (e.target.value) choose(e.target.value); }}>
+            <option value="">Choose a repository</option>
+            {matches.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </label>}
         <button type="button" disabled={busy || !repo} onClick={() => load()}>
           {branches.length ? "Refresh branches" : "Load branches"}
         </button>
@@ -112,6 +143,7 @@ export function useStageSource(result: AnalysisResult) {
           </select>
         </label>}
       </div>
+      {matches && !matches.length && <p role="status">No repository under this owner matches “{repo}”.</p>}
       {error && <p role="alert">{error}</p>}
       <p className="muted" role="status">
         {busy ? "Loading GitHub metadata…" : pin?.deployed
