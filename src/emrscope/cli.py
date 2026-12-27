@@ -363,6 +363,29 @@ def _config_template() -> str:
         lines += [f"  # {note}", f"  {key}: {value!r}"]
     lines += ["", "# Regular expressions removed from job names before runs are compared,",
               "# for example a date suffix: ['_[0-9]{8}$']", "job_name_normalize: []", ""]
+    lines += [
+        "# Everything below is optional. Uncomment and edit what you need.",
+        "# source:                      # GitHub access through the `gh` CLI",
+        "#   owner: your-org-or-user",
+        "#   pull_requests: false",
+        "#   repo_template: '{name}'    # job name -> suggested repository",
+        "# ai:",
+        "#   provider: anthropic        # anthropic, copilot or none",
+        "# build:",
+        "#   docker_image: emrscope-build:local",
+        "# tags:                        # EMR resource tag keys",
+        "#   component: app_component",
+        "#   version: app_version",
+        "# environments:",
+        "#   - name: prod",
+        "#     account: '123456789012'  # quoted",
+        "#     region: us-east-1",
+        "#     production: true",
+        "#     log_roots:",
+        "#       provisioned: ['s3://my-logs/emr/']",
+        "#       serverless: ['s3://my-logs/serverless/']",
+        "",
+    ]
     return "\n".join(lines)
 
 

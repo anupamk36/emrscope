@@ -31,6 +31,7 @@ _OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _SOURCE_KEYS = {"owner", "pull_requests", "repo_template"}
 _AI_PROVIDERS = ("anthropic", "copilot", "none")
 _MODEL_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}")
+_IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}")  # never starts with '-'
 _TEMPLATE_RE = re.compile(r"[A-Za-z0-9._-]{0,60}\{name\}[A-Za-z0-9._-]{0,30}")
 
 
@@ -68,6 +69,8 @@ class Config:
     # Where run evidence goes for AI features. Unset picks whichever SDK is installed.
     ai_provider: str | None = None
     ai_model: str | None = None
+    # Image with Maven and the job's dependencies, used for offline verification builds.
+    build_docker_image: str = "emrscope-build:local"
     # EMR resource tags naming the job and its deployed version.
     component_tag: str = "app_component"
     version_tag: str = "app_version"
@@ -132,6 +135,13 @@ def load_config(path: Path | None = None) -> Config:
         if not _MODEL_RE.fullmatch(str(ai["model"])):
             raise ValueError(f"{path}: ai.model is not a valid model ID")
         cfg.ai_model = str(ai["model"])
+    build = data.get("build") or {}
+    if not isinstance(build, dict) or set(build) - {"docker_image"}:
+        raise ValueError(f"{path}: 'build' accepts only 'docker_image'")
+    if "docker_image" in build:
+        if not _IMAGE_RE.fullmatch(str(build["docker_image"])):
+            raise ValueError(f"{path}: build.docker_image is not a valid image reference")
+        cfg.build_docker_image = str(build["docker_image"])
     tags = data.get("tags") or {}
     if not isinstance(tags, dict) or set(tags) - {"component", "version"}:
         raise ValueError(f"{path}: 'tags' accepts only 'component' and 'version'")

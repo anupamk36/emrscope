@@ -269,7 +269,7 @@ def _maven(command: list[str], progress: Callable[[str], None], *, cwd=None, env
 
 def build(change: dict, destination: Path, main_class: str, *, local: bool, progress: Callable[[str], None]) -> str:
     """Use a fresh pinned checkout, never the user's working tree."""
-    image = "emrscope-classifier-build:local"
+    image = load_config().build_docker_image
     if not local:
         progress("Checking the offline Docker image")
         try:

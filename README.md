@@ -102,6 +102,12 @@ ai:
 
 If `provider` is unset, Copilot is used when installed, otherwise the Claude API when installed. Set it explicitly to control where data goes. Keys are never read from the config file. The default Claude model requires 30-day data retention on your API organisation. Requests use server-side refusal fallbacks, so a declined request may be answered by another Claude model; the usage line shows which one.
 
+## Your environments (optional)
+
+EMRScope reads log locations from the cluster or application. Describe your accounts only if you need fallback log roots, production flags, or replay. Run `uv run emrscope config init` for a commented template covering `environments`, `tags`, `source` and `build`.
+
+Verification builds run Maven either locally or offline in Docker. For Docker, provide an image with Maven and your dependencies already cached and name it in `build.docker_image` (default `emrscope-build:local`).
+
 ## Dashboard workflow
 
 Start the local dashboard:
