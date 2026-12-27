@@ -12,14 +12,14 @@ vi.mock("../api", async (importOriginal) => {
   return { ...actual, getResult: vi.fn(), diagnoseRun: vi.fn(), previewEvidence: vi.fn(),
     chatRun: vi.fn(), previewChat: vi.fn(), getSourceBranches: vi.fn(), getSourceLinks: vi.fn(),
     getStageDetail: vi.fn(), getDeployedSource: vi.fn(), getSourceFiles: vi.fn(), getExperimentPreview: vi.fn(),
-    experimentRequest: vi.fn(), getBuildProgress: vi.fn(), getCopilotModels: vi.fn(), getSettings: vi.fn(),
+    experimentRequest: vi.fn(), getBuildProgress: vi.fn(), getAiModels: vi.fn(), getSettings: vi.fn(),
     searchRepos: vi.fn(),
     getExperimentHistory: vi.fn(), resumeTrial: vi.fn() };
 });
 
 const mocked = vi.mocked(api);
 const settings = {
-  source_owner: "example-org", repo_template: "app-{name}", component_tag: "app_component",
+  ai_provider: "copilot" as const, source_owner: "example-org", repo_template: "app-{name}", component_tag: "app_component",
   regions: ["us-west-2", "eu-central-1"], fixture_regions: ["us-west-2"],
 };
 beforeEach(() => { mocked.getSettings.mockResolvedValue(settings); });
@@ -51,9 +51,15 @@ describe("RunReport", () => {
   beforeEach(() => {
     mocked.getExperimentHistory.mockResolvedValue({ records: [], origins: [] });
     mocked.getResult.mockResolvedValue(deepDetail());
-    mocked.getCopilotModels.mockResolvedValue(["model-one", "model-two"]);
+    mocked.getAiModels.mockResolvedValue(["model-one", "model-two"]);
   });
 
+  it("names Claude in the consent wording when that is the provider", async () => {
+    mocked.getSettings.mockResolvedValue({ ...settings, ai_provider: "anthropic" });
+    render(<ChatProvider environment="x"><CopilotDiagnosis runKey="k" analysedAt="t" /></ChatProvider>);
+    expect(await screen.findByRole("button", { name: "Send metrics to Claude" })).toBeTruthy();
+    expect(screen.queryByText(/Copilot/)).toBeNull();
+  });
   it("only asks Copilot on demand and allows retry after an error", async () => {
     const user = userEvent.setup();
     mocked.diagnoseRun.mockRejectedValueOnce(new Error("Copilot unavailable"))
@@ -119,7 +125,7 @@ describe("RunReport", () => {
     );
     mocked.chatRun.mockResolvedValueOnce({ diagnosis: "First execution only", evidence: {} });
     const { rerender } = render(panel("first", "t1"));
-    await user.type(screen.getByLabelText("Ask Copilot"), "What changed?");
+    await user.type(await screen.findByLabelText("Ask Copilot"), "What changed?");
     await user.click(screen.getByText("Send question"));
     await screen.findByText("First execution only");
     rerender(panel("second", "t1"));
@@ -766,7 +772,7 @@ describe("RunReport", () => {
     expect(screen.queryByRole("figure", { name: "Tasks against slots" })).toBeNull();
     // The finding text stays, and the Copilot panel is unaffected.
     expect(screen.getByText("Under-parallelised static allocation")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Send metrics to Copilot" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Send metrics to Copilot" })).toBeTruthy();
   });
 
   it("hides the visuals for a run that is not deep, even with summaries", async () => {

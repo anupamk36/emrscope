@@ -10,12 +10,20 @@ dependencies = [
 
 [project.optional-dependencies]
 copilot = ["microsoft-copilot-sdk==2.0.14", "truststore"]
+anthropic = [
+    "anthropic>=1.0",
+]
 
 [project.scripts]
 emrscope = "emrscope.cli:app"
 
 [dependency-groups]
-dev = ["pytest", "moto[s3]", "httpx2"]
+dev = [
+    "pytest",
+    "moto[s3]",
+    "httpx2",
+    "anthropic>=1.0",
+]
 
 [build-system]
 requires = ["hatchling"]

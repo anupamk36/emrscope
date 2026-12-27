@@ -328,7 +328,7 @@ export function History({ history, connection, busy, onOpen, onDelete, activeId,
             onRetry={() => t.id === activeId && onRetry ? onRetry() : check(t, "refresh")} />}
           {review && <p>Review: {review.outcome}. Manual checks: inputs {review.inputs_verified ? "confirmed" : "not confirmed"},
             {" "}outputs {review.outputs_verified ? "confirmed" : "not confirmed"}. {review.notes}</p>}
-          {t.assessment && <p>Copilot assessment: {t.assessment.answer}</p>}
+          {t.assessment && <p>AI assessment: {t.assessment.answer}</p>}
           {t.url && !complete && <p><a href={t.url} target="_blank" rel="noreferrer">Draft PR</a></p>}
           <p className="muted">{[fmtDateTime(t.created_at), t.repo, t.branch ?? t.tag].filter(Boolean).join(" · ")} <code>{t.build_sha}</code></p>
           {t.legacy && <p>Imported receipt. Original patch and diagnosis unavailable.</p>}

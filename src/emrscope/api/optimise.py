@@ -1,4 +1,4 @@
-"""Reviewed Spark proposals. Copilot never gets a checkout, tools or write access."""
+"""Reviewed Spark proposals. The AI provider never gets a checkout, tools or write access."""
 import difflib
 import hashlib
 import json
@@ -50,11 +50,11 @@ def parse_edit(answer: str) -> Edit:
     try:
         return Edit.model_validate_json(answer.strip().removeprefix("```json").removesuffix("```").strip())
     except ValidationError:
-        raise ValueError("Copilot did not return a valid proposal. No files changed.") from None
+        raise ValueError("The AI provider did not return a valid proposal. No files changed.") from None
 
 
 def tiny_task_experiment(summary: dict, stage_id: int, diagnosis: str) -> Edit | None:
-    """A reviewable hypothesis, independent of Copilot's decision not to edit."""
+    """A reviewable hypothesis, independent of the model's decision not to edit."""
     if "previous_attempt" in summary or not any(
             s.get("stage") == stage_id and s.get("signal") == "tiny tasks" for s in summary.get("signals", [])):
         return None

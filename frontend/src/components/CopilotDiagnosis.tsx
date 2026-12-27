@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  chatRun, diagnoseRun, getCopilotModels, previewChat, previewEvidence, type ChatTurn, type SourceFrameEvidence,
+  chatRun, diagnoseRun, getAiModels, previewChat, previewEvidence, type ChatTurn, type SourceFrameEvidence,
   type StageSourceEvidence,
 } from "../api";
-import { useSettings } from "../settings";
+import { aiName, useSettings } from "../settings";
 
 interface SourcePin {
   repo: string;
@@ -49,11 +49,12 @@ export function ModelPicker({ model, setModel, busy }: {
 }) {
   const [models, setModels] = useState<string[]>();
   const [error, setError] = useState("");
+  const ai = aiName(useSettings().ai_provider);
   async function load() {
     setError("");
     try {
-      const available = await getCopilotModels();
-      if (!available.length) throw new Error("Copilot returned no models.");
+      const available = await getAiModels();
+      if (!available.length) throw new Error("The AI provider returned no models.");
       setModels(available);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Cannot load models.");
@@ -61,9 +62,9 @@ export function ModelPicker({ model, setModel, busy }: {
   }
   useEffect(() => { void load(); }, []);
   return <div className="field">
-    <label>Copilot model ID
+    <label>{ai.name} model ID
       <select value={model} disabled={busy} onChange={e => setModel(e.target.value)}>
-        <option value="">SDK default</option>
+        <option value="">Default</option>
         {model && !models?.includes(model) && <option value={model}>{model}</option>}
         {!models && !error && <option disabled>Loading models…</option>}
         {models?.map(m => <option key={m} value={m}>{m}</option>)}
@@ -77,7 +78,8 @@ export default function CopilotDiagnosis({ runKey, analysedAt, pin, stage, model
   runKey: string; analysedAt: string; pin?: SourcePin; stage?: number;
   model?: string; setModel?: (model: string) => void;
 }) {
-  const owner = useSettings().source_owner;
+  const { source_owner: owner, ai_provider } = useSettings();
+  const ai = aiName(ai_provider);
   const chats = useContext(Chats);
   if (!chats) throw new Error("ChatProvider is required");
   const { environment, threads, save } = chats;
@@ -132,17 +134,17 @@ export default function CopilotDiagnosis({ runKey, analysedAt, pin, stage, model
         setDraft("");
       }
     } catch (e) {
-      save(key, { turns, error: e instanceof Error ? e.message : "Copilot unavailable" });
+      save(key, { turns, error: e instanceof Error ? e.message : "AI provider unavailable" });
     }
   }
 
   return (
     <section className="card execution-chat">
-      <span className="eyebrow">GitHub Copilot</span>
+      <span className="eyebrow">{ai.destination}</span>
       <h2>Chat with this execution</h2>
       <p className="muted">Approved workloads only. Don’t paste secrets.</p>
       <details className="sharing-info"><summary>What gets shared?</summary>
-      <p className="muted">GitHub Copilot receives selected execution,
+      <p className="muted">{ai.destination} receives selected execution,
         resource, log and SQL metrics, the S3 paths of the stages you ask about, your question and
         up to six recent exchanges.
         Chat stays in this dashboard until reload.</p></details>
@@ -193,10 +195,10 @@ export default function CopilotDiagnosis({ runKey, analysedAt, pin, stage, model
         </>
       )}
       <form onSubmit={e => { e.preventDefault(); void submit(false); }}>
-        {setModel && <details onToggle={e => setShowModels(e.currentTarget.open)}><summary>Model · {model || "SDK default"}</summary>
+        {setModel && <details onToggle={e => setShowModels(e.currentTarget.open)}><summary>Model · {model || "Default"}</summary>
           {showModels && <ModelPicker model={model ?? ""} setModel={setModel} busy={busy} />}
         </details>}
-        <label htmlFor="execution-question">Ask Copilot</label>
+        <label htmlFor="execution-question">Ask {ai.name}</label>
         <textarea id="execution-question" ref={input} rows={3} maxLength={2000} value={draft} disabled={busy}
           placeholder={useSource ? "Which line could explain this shuffle? How can we reduce it?"
             : "Why was stage 42 slow? How could we reduce runtime or cost?"}
@@ -209,7 +211,7 @@ export default function CopilotDiagnosis({ runKey, analysedAt, pin, stage, model
             }} />
             Enable source analysis for questions · {pin.sha.slice(0, 10)}
           </label>
-          <small>Sends Copilot the code of the enclosing methods along this stage's call stack (up to 4
+          <small>Sends {ai.name} the code of the enclosing methods along this stage's call stack (up to 4
             methods, 24 KiB in total, secrets redacted) from the matched GitHub files, plus the stage's S3
             paths. Code is fetched for each question and never saved.
             {stage === undefined ? " Open a stage or name one in your question." : ` Focus: stage ${stage} unless you name another.`}</small>
@@ -227,12 +229,12 @@ export default function CopilotDiagnosis({ runKey, analysedAt, pin, stage, model
         <button className="primary" type="submit" disabled={busy}>
           {busy ? "Working…" : source ? (traces ? "Ask with source code and stack traces" : "Ask with source code")
             : question ? (traces ? "Ask with stack traces" : "Send question")
-            : traces ? "Send metrics and stack traces to Copilot" : "Send metrics to Copilot"}
+            : traces ? `Send metrics and stack traces to ${ai.name}` : `Send metrics to ${ai.name}`}
         </button>
       </form>
       {evidence && (!preview || (preview.pin === pin && preview.stage === stage)) && (
         <details open={!!preview}>
-          <summary>{preview ? "Local evidence preview" : "Evidence sent to Copilot"}</summary>
+          <summary>{preview ? "Local evidence preview" : `Evidence sent to ${ai.name}`}</summary>
           {!evidence.driver_logs && <p>No driver coverage recorded. Re-analyse to refresh logs.</p>}
           {traces && !evidence.stack_excerpts && <p>No error excerpts captured.</p>}
           <pre style={{ overflowX: "auto" }}>{JSON.stringify(evidence, null, 2)}</pre>

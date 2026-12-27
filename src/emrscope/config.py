@@ -29,6 +29,8 @@ _TAG_RE = re.compile(r"[A-Za-z0-9 _.:/=+@-]{1,128}")
 _ENV_KEYS = {"name", "account", "region", "production", "log_roots", "jar_root", "paired_fixture"}
 _OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _SOURCE_KEYS = {"owner", "pull_requests", "repo_template"}
+_AI_PROVIDERS = ("anthropic", "copilot", "none")
+_MODEL_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}")
 _TEMPLATE_RE = re.compile(r"[A-Za-z0-9._-]{0,60}\{name\}[A-Za-z0-9._-]{0,30}")
 
 
@@ -63,6 +65,9 @@ class Config:
     # How a job name maps to its likely repository; only a suggestion the user can change.
     source_repo_template: str = "{name}"
     environments: list[Environment] = field(default_factory=list)
+    # Where run evidence goes for AI features. Unset picks whichever SDK is installed.
+    ai_provider: str | None = None
+    ai_model: str | None = None
     # EMR resource tags naming the job and its deployed version.
     component_tag: str = "app_component"
     version_tag: str = "app_version"
@@ -116,6 +121,17 @@ def load_config(path: Path | None = None) -> Config:
         if not _TEMPLATE_RE.fullmatch(str(source["repo_template"])):
             raise ValueError(f"{path}: source.repo_template must contain {{name}} and repository characters only")
         cfg.source_repo_template = str(source["repo_template"])
+    ai = data.get("ai") or {}
+    if not isinstance(ai, dict) or set(ai) - {"provider", "model"}:
+        raise ValueError(f"{path}: 'ai' accepts only 'provider' and 'model'")
+    if "provider" in ai:
+        if ai["provider"] not in _AI_PROVIDERS:
+            raise ValueError(f"{path}: ai.provider must be one of {', '.join(_AI_PROVIDERS)}")
+        cfg.ai_provider = ai["provider"]
+    if "model" in ai:
+        if not _MODEL_RE.fullmatch(str(ai["model"])):
+            raise ValueError(f"{path}: ai.model is not a valid model ID")
+        cfg.ai_model = str(ai["model"])
     tags = data.get("tags") or {}
     if not isinstance(tags, dict) or set(tags) - {"component", "version"}:
         raise ValueError(f"{path}: 'tags' accepts only 'component' and 'version'")

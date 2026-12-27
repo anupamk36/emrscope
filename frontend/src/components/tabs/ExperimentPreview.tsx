@@ -6,7 +6,7 @@ import { fmtBytes, fmtDuration } from "../../format";
 import { AnalysisRecovery, ComparisonTable, delta, History, ReviewedDiff, useHistory } from "./ExperimentHistory";
 import type { AnalysisResult, StageSummary } from "../../types";
 import { ModelPicker } from "../CopilotDiagnosis";
-import { useSettings } from "../../settings";
+import { aiName, useSettings } from "../../settings";
 import type { StagePin, useStageSource } from "./StageSource";
 
 function Elapsed({ initial = 0 }: { initial?: number }) {
@@ -20,10 +20,11 @@ function Elapsed({ initial = 0 }: { initial?: number }) {
 }
 
 function DiagnosisProgress({ stage }: { stage: number | "execution" | "diff" }) {
+  const ai = aiName(useSettings().ai_provider);
   return <p role="status">
     <progress aria-label="Diagnosis in progress" /> {stage === "execution" ? "Analysing entire execution" :
       stage === "diff" ? "Generating coordinated diff" : `Diagnosing stage ${stage}`} · <Elapsed />
-    <br />Checking execution metrics, GitHub source and Copilot response. This can take a few minutes.
+    <br />Checking execution metrics, GitHub source and {ai.name} response. This can take a few minutes.
   </p>;
 }
 
@@ -55,6 +56,7 @@ export default function ExperimentPreview({ result, connection, stages, selected
   stages: StageSummary[]; selected?: number; setFocus: (stage?: number) => void; model: string; setModel: (v: string) => void;
 }) {
   const [plan, setPlan] = useState<ExperimentPlan>();
+  const ai = aiName(useSettings().ai_provider);
   const serverless = result.run.ref.platform === "serverless";
   const [pending, setBusy] = useState(false);
   const [build, setBuild] = useState<BuildProgress>();
@@ -183,7 +185,7 @@ export default function ExperimentPreview({ result, connection, stages, selected
         return;
       }
       if (!consent || source.busy) {
-        setError("Check the box above to share metrics and redacted source with Copilot. Nothing was sent.");
+        setError("Check the box above to share metrics and redacted source with " + ai.name + ". Nothing was sent.");
         return;
       }
       setDiagnosing(analysis ? "diff" : stage ?? "execution");
@@ -376,9 +378,9 @@ export default function ExperimentPreview({ result, connection, stages, selected
               ? "redacted Scala/Java excerpts across the repository (up to 96 KiB) for ranking and the selected diff"
               : `redacted methods for stage ${stage}, including related helpers (up to 48 KiB)`},
             from {pin?.commit_source === "branch" ? `${pin.repo} / ${pin.name} @ ${pin.sha.slice(0, 10)}` :
-              "the selected branch"} to Copilot.</label></p>
+              "the selected branch"} to {ai.destination}.</label></p>
           {!!eligible.length && pin && <fieldset disabled={busy}>
-            <legend>Optional: share up to four previous experiments with Copilot</legend>
+            <legend>Optional: share up to four previous experiments with {ai.name}</legend>
             <p>Selected trials send a diff excerpt, rationale, metrics, checks and costs, not notes.
               New changes start from the pinned commit, not a prior patch.</p>
             {eligible.map(t => <div key={t.id}><label>
@@ -441,7 +443,7 @@ export default function ExperimentPreview({ result, connection, stages, selected
           {diagnosisForm}
         </>}
         {proposal.diff && <div id={`${prefix}-build`} tabIndex={-1}>
-          {proposal.local_experiment && <h3>EMRScope experiment · not proposed by Copilot</h3>}
+          {proposal.local_experiment && <h3>EMRScope experiment · not proposed by {ai.name}</h3>}
           <p>{proposal.rationale}</p><p><strong>Risk:</strong> {proposal.risk}</p>
           <p>Build: {proposal.branch ?? proposal.tag} @ <code>{proposal.build_sha?.slice(0, 10)}</code> ·
             PR target: {proposal.repo} / {proposal.branch} @ <code>{proposal.base?.slice(0, 10)}</code></p>
@@ -694,7 +696,7 @@ export default function ExperimentPreview({ result, connection, stages, selected
           {rejected && <p className="muted">Change the rejection decision and save the review before publishing.</p>}
         </div>}
       {comparison && <details>
-        <summary>Assess this experiment with Copilot</summary>
+        <summary>Assess this experiment with {ai.name}</summary>
         <p>Shares the saved checks, costs, decision, measured results, rationale and diff excerpt. Private notes stay local.</p>
         <ModelPicker model={model} setModel={setModel} busy={busy} />
         <button disabled={busy} onClick={() => act("assess")}>Share saved results and assess</button>

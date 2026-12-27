@@ -95,9 +95,9 @@ describe("api", () => {
       expect(init.headers["X-Emrscope"]).toBe("1");
     }
     expect(fetchMock.mock.calls[3][1].headers["Content-Type"]).toBe("application/json");
-    expect(fetchMock.mock.calls[4][1].headers["X-EMRScope-Copilot"]).toBe("confirm");
-    expect(fetchMock.mock.calls[5][1].headers["X-EMRScope-Copilot"]).toBe("confirm-traces");
-    expect(fetchMock.mock.calls[6][1].headers["X-EMRScope-Copilot"]).toBe("confirm-traces-source");
+    expect(fetchMock.mock.calls[4][1].headers["X-EMRScope-AI"]).toBe("confirm");
+    expect(fetchMock.mock.calls[5][1].headers["X-EMRScope-AI"]).toBe("confirm-traces");
+    expect(fetchMock.mock.calls[6][1].headers["X-EMRScope-AI"]).toBe("confirm-traces-source");
   });
 
   it("returns per-platform warnings and the continuation token for the selected discovery window", async () => {

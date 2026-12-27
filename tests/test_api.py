@@ -1137,7 +1137,7 @@ def test_diagnosis_only_sends_selected_evidence_on_request(env, monkeypatch):
     monkeypatch.setattr(api, "inference", lambda summary, **kw: sent.append(summary) or
                         {"answer": "Check heap", "usage": [{"model": "test-model"}]})
     url = f"/api/results/{PREF.key}/diagnosis"
-    headers = {"X-EMRScope-Copilot": "confirm"}
+    headers = {"X-EMRScope-AI": "confirm"}
     assert env["client"].post(url).status_code == 400
     preview = env["client"].get(f"/api/results/{PREF.key}/evidence").json()
     assert not sent
@@ -1155,7 +1155,7 @@ def test_diagnosis_only_sends_selected_evidence_on_request(env, monkeypatch):
     assert sent[-1]["driver_logs"] == {
         "controller": {"last_exit_code": 137, "last_exception_chain": ["other", "IOException"]}}
     assert "stack_excerpts" not in sent[-1]
-    assert env["client"].post(url, headers={"X-EMRScope-Copilot": "confirm-traces"}).status_code == 200
+    assert env["client"].post(url, headers={"X-EMRScope-AI": "confirm-traces"}).status_code == 200
     assert sent[-1]["stack_excerpts"] == {"driver.controller": ["ERROR example"]}
 
 
@@ -1191,7 +1191,7 @@ def test_copilot_local_evidence(env, monkeypatch):
            .sql(1, [("SortMergeJoin", "private")], 0, 50).end(60).write(directory / "eventlog"))
     load_event_log(discover_event_log_files(src), directory / "events.duckdb")
     response = env["client"].post(f"/api/results/{PREF.key}/diagnosis",
-                                  headers={"X-EMRScope-Copilot": "confirm"})
+                                  headers={"X-EMRScope-AI": "confirm"})
     assert response.status_code == 200
     assert sent[0]["prior_median_elapsed_s"] == 50
     assert sent[0]["spark_settings"] == {"executor.memory_mb": 2048}
@@ -1214,7 +1214,7 @@ def test_execution_chat_prioritises_requested_stage_and_checks_consent(env, monk
     src = log.end(600).write(directory / "eventlog")
     load_event_log(discover_event_log_files(src), directory / "events.duckdb")
     url = f"/api/results/{PREF.key}/chat"
-    headers = {"X-EMRScope-Copilot": "confirm"}
+    headers = {"X-EMRScope-AI": "confirm"}
     body = {"analysed_at": saved["analysed_at"], "question": "How can I fix it?",
             "history": [{"question": "Why stage #42?", "answer": "Check skew", "traces": False}]}
     client = env["client"]
@@ -1265,7 +1265,7 @@ def test_chat_source_uses_pinned_blob_and_only_shares_operation_hints(env, monke
     body = {"analysed_at": saved["analysed_at"], "question": "Which line caused this shuffle?",
             "source": {"repo": "app-private", "sha": commit, "stage_id": 0}}
     url, client = f"/api/results/{PREF.key}/chat", env["client"]
-    assert client.post(url, json=body, headers={"X-EMRScope-Copilot": "confirm"}).status_code == 400
+    assert client.post(url, json=body, headers={"X-EMRScope-AI": "confirm"}).status_code == 400
     assert not paths
     preview = client.post(url + "?preview=true", json=body).json()
     assert not sent
@@ -1281,7 +1281,7 @@ def test_chat_source_uses_pinned_blob_and_only_shares_operation_hints(env, monke
     assert preview["stage_source"]["frames"][0]["code"] == code.decode().removesuffix("\n")
     rest = {k: v for k, v in preview.items() if k != "stage_source"}
     assert "private" not in str(rest).lower() and commit not in str(rest)
-    headers = {"X-EMRScope-Copilot": "confirm-source"}
+    headers = {"X-EMRScope-AI": "confirm-source"}
     assert client.post(url, json=body, headers=headers).status_code == 200
     assert sent == [preview]
     assert client.post(url, json=dict(body, question="Stage #1?"), headers=headers).status_code == 422
@@ -1298,7 +1298,7 @@ def test_chat_reduced_serverless_only_sends_measured_resource_usage(env, monkeyp
     saved = json.loads(save_result(result, env["root"] / SREF.key).read_text())
     monkeypatch.setattr(api, "inference", lambda payload, **kw: {"answer": "ok", "usage": []})
     response = env["client"].post(f"/api/results/{SREF.key}/chat",
-                                  headers={"X-EMRScope-Copilot": "confirm"},
+                                  headers={"X-EMRScope-AI": "confirm"},
                                   json={"question": "Cost?", "analysed_at": saved["analysed_at"]})
     assert response.status_code == 200
     payload = response.json()["evidence"]
@@ -1838,7 +1838,7 @@ def test_chat_source_sends_frames_code_redacted(env, monkeypatch):
                                           "write_prefixes": [], "scope": "sql_execution",
                                           "truncated": False}]
     assert "hint" not in source
-    headers = {"X-EMRScope-Copilot": "confirm-source"}
+    headers = {"X-EMRScope-AI": "confirm-source"}
     assert client.post(url, json=body, headers=headers).status_code == 200
     assert sent == [preview]
     # The deployed tag pin is verified against the run's version tag.
@@ -1857,9 +1857,9 @@ def test_chat_source_sends_frames_code_redacted(env, monkeypatch):
 def test_chat_without_source_consent_sends_no_code(env, monkeypatch):
     directory, body, paths, sent = _source_run(env, monkeypatch)
     url, client = f"/api/results/{PREF.key}/chat", env["client"]
-    assert client.post(url, json=body, headers={"X-EMRScope-Copilot": "confirm"}).status_code == 400
+    assert client.post(url, json=body, headers={"X-EMRScope-AI": "confirm"}).status_code == 400
     plain = {k: v for k, v in body.items() if k != "source"}
-    assert client.post(url, json=plain, headers={"X-EMRScope-Copilot": "confirm"}).status_code == 200
+    assert client.post(url, json=plain, headers={"X-EMRScope-AI": "confirm"}).status_code == 200
     assert not paths
     (payload,) = sent
     assert "stage_source" not in payload and '"code"' not in json.dumps(payload)
@@ -1889,7 +1889,7 @@ def test_copilot_prompt_says_io_prefixes_are_not_real_paths():
 
     from emrscope.api import diagnosis
 
-    text = re.sub(r'"\s+"', "", inspect.getsource(diagnosis._main))  # join adjacent literals
+    text = re.sub(r'"\s+"', "", inspect.getsource(diagnosis.build_prompt))  # join adjacent literals
     assert "read_prefixes and write_prefixes" in text and "not real paths" in text
 
 

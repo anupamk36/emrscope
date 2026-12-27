@@ -84,6 +84,24 @@ source:
 
 Without `owner`, source features return an error. Creating a draft PR also needs `pull_requests: true` and a separate confirmation in the dashboard. Nothing is pushed to the default branch.
 
+## AI diagnosis (optional)
+
+Analysis works without AI. The dashboard's chat, proposals and experiment assessment send run evidence (metrics, and, only after you tick the box, log traces or source excerpts) to one provider:
+
+| `ai.provider` | Install | Sign in |
+| --- | --- | --- |
+| `anthropic` (Claude API) | `uv sync --extra anthropic` | `ant auth login`, or set `ANTHROPIC_API_KEY` ([ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) |
+| `copilot` (GitHub Copilot) | `uv sync --extra copilot` | your Copilot sign-in |
+| `none` | | AI features off |
+
+```yaml
+ai:
+  provider: anthropic
+  model: claude-opus-5-6   # optional; this is the Claude default
+```
+
+If `provider` is unset, Copilot is used when installed, otherwise the Claude API when installed. Set it explicitly to control where data goes. Keys are never read from the config file. The default Claude model requires 30-day data retention on your API organisation. Requests use server-side refusal fallbacks, so a declined request may be answered by another Claude model; the usage line shows which one.
+
 ## Dashboard workflow
 
 Start the local dashboard:

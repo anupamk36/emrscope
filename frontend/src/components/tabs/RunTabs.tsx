@@ -1,3 +1,4 @@
+import { aiName, useSettings } from "../../settings";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { Badge, StateBadge } from "../Badges";
 import ChartBoundary from "../ChartBoundary";
@@ -37,6 +38,7 @@ export default function RunTabs({ detail, summaries, children, connection }: {
     setTab(next);
     report.current?.scrollIntoView?.({ block: "start" });
   };
+  const ai = aiName(useSettings().ai_provider);
   const onKey = (e: KeyboardEvent) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
     if (!step) return;
@@ -56,7 +58,7 @@ export default function RunTabs({ detail, summaries, children, connection }: {
         <StateBadge state={result.run.state} />
         <Badge tone={result.deep ? "good" : "warning"}>{result.deep ? "Deep" : "Partial"}</Badge>
         <button type="button" aria-expanded={open} aria-controls="report-copilot"
-          onClick={() => setOpen(!open)}>{open ? "Hide Copilot" : "Show Copilot"}</button>
+          onClick={() => setOpen(!open)}>{open ? `Hide ${ai.name}` : `Show ${ai.name}`}</button>
       </div>
       <div className="tabs" role="tablist" aria-label="Run detail" onKeyDown={onKey}>
         {tabs.map((t, i) => (
@@ -119,7 +121,7 @@ export default function RunTabs({ detail, summaries, children, connection }: {
           </section>
         )}
       </div>
-      <aside id="report-copilot" hidden={!open} aria-label="Copilot">
+      <aside id="report-copilot" hidden={!open} aria-label={ai.name}>
         <CopilotDiagnosis runKey={result.run_key} analysedAt={result.analysed_at}
           pin={source.pin} stage={stage} model={model} setModel={setModel} />
       </aside>

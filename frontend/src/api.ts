@@ -71,6 +71,7 @@ export function searchRepos(query: string) {
 }
 
 export interface Settings {
+  ai_provider: "anthropic" | "copilot" | "none" | null;
   source_owner: string | null;
   repo_template: string;
   component_tag: string;
@@ -236,8 +237,8 @@ export function getExperimentHistory(runKey: string, connection: string) {
 export function getExperimentIndex(connection: string) {
   return request<string[]>("/api/experiments", { headers: connectionHeaders(connection), cache: "no-store" });
 }
-export function getCopilotModels(): Promise<string[]> {
-  return request("/api/copilot/models", { cache: "no-store" });
+export function getAiModels(): Promise<string[]> {
+  return request("/api/ai/models", { cache: "no-store" });
 }
 interface TrialReplies {
   build: { checksum: string; progress: BuildProgress };
@@ -371,7 +372,7 @@ export interface StageSourceEvidence {
   frames?: SourceFrameEvidence[];
 }
 
-interface CopilotReply {
+interface AiReply {
   diagnosis: string;
   usage?: Usage[];
   evidence: Record<string, unknown> & { stage_source?: StageSourceEvidence };
@@ -383,17 +384,17 @@ export function previewChat(runKey: string, body: ChatRequest): Promise<Record<s
   });
 }
 
-export function chatRun(runKey: string, body: ChatRequest): Promise<CopilotReply> {
+export function chatRun(runKey: string, body: ChatRequest): Promise<AiReply> {
   const consent = `confirm${body.traces ? "-traces" : ""}${body.source ? "-source" : ""}`;
   return request(`/api/results/${encodeURIComponent(runKey)}/chat`, {
     method: "POST", redirect: "error", body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json", "X-EMRScope-Copilot": consent },
+    headers: { "Content-Type": "application/json", "X-EMRScope-AI": consent },
   });
 }
 
-export function diagnoseRun(runKey: string, traces = false): Promise<CopilotReply> {
+export function diagnoseRun(runKey: string, traces = false): Promise<AiReply> {
   return request(`/api/results/${encodeURIComponent(runKey)}/diagnosis`, {
-    method: "POST", headers: { "X-EMRScope-Copilot": traces ? "confirm-traces" : "confirm" },
+    method: "POST", headers: { "X-EMRScope-AI": traces ? "confirm-traces" : "confirm" },
   });
 }
 
